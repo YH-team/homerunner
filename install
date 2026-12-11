@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# One-time setup, safe to run again while the runners are down: checks, target, token, runner group, sizing,
+# low-priority slice, configuration, runner image, link. See README.md.
+set -euo pipefail
+
+ROOT="$(dirname "$(readlink -f "$0")")"
+. "$ROOT/lib/common.sh"
+. "$ROOT/lib/github.sh"
+. "$ROOT/lib/workers.sh"
+
+# Whatever the caller exported, no child may inherit a token: the variable is a plain shell variable here.
+unset HOMERUNNER_TOKEN
+
+NO_PRIORITY_NOTE="Runners keep their own hard limits, without low priority."
+
+# 1. Prerequisites
+[[ "$(uname -s)" == Linux ]] || fail "This runs on Linux only."
+command -v docker > /dev/null || fail "Install Docker first."
+require_docker
+docker compose version > /dev/null 2>&1 || fail "Install the Docker Compose plugin first."
+command -v git > /dev/null || fail "Install git first."
+command -v curl > /dev/null || fail "Install curl first."
+command -v jq > /dev/null || fail "Install jq first."
+
+# One command at a time, with the commands' lock. Rewriting the slice under live workers could lower its
+# limits under a job, and a new target, labels or image would leave runners registered the old way, so install
+# stops while the runners are up; but a drain that cannot finish (down said GitHub refused the token) needs a
+# new token, so then install asks only for the token and an organization's runner group.
+lock_commands
+manager="$(manager_state)"
+list="$(workers)"
+draining=0
+if [[ "$manager" != absent || -n "$list" ]]; then
+  if [[ ! -e "$DRAIN_MARK" ]]; then fail "The runners are up. Run homerunner down first."; fi
+  # Every other setting is kept from the stored file, so it must read.
+  (load_config) > /dev/null 2>&1 \
+    || fail "The stored settings cannot be read ($HOMERUNNER_CONFIG_FILE): it must be mode 600 and hold every setting. Restore it, then run ./install again."
+  draining=1
+fi
+
+# Values from an earlier run are the defaults. load_config leaves the token in a plain variable, which is taken and unset at once.
+stored_token=""
+if (load_config) > /dev/null 2>&1; then
+  load_config
+  stored_token="$HOMERUNNER_TOKEN"
+  unset HOMERUNNER_TOKEN
+fi
+default_slots="${HOMERUNNER_SLOTS:-1}"
+default_cpus="${HOMERUNNER_CPUS:-4}"
+default_memory="${HOMERUNNER_MEMORY_GIB:-7}"
+
+if ((draining)); then
+  if [[ "$HOMERUNNER_TARGET" == */* ]]; then
+    say "The runners are stopping: only the token changes now."
+  else
+    say "The runners are stopping: only the token and the runner group change now."
+  fi
+else
+  # Not asked: the defaults on a first run, then the file's values (README.md says how to change them).
+  HOMERUNNER_LABELS="$(normalize_labels "${HOMERUNNER_LABELS:-}")" \
+    || fail "Fix HOMERUNNER_LABELS in $HOMERUNNER_CONFIG_FILE, then run ./install again."
+  HOMERUNNER_IMAGE="${HOMERUNNER_IMAGE:-$DEFAULT_IMAGE}"
+  HOMERUNNER_DASHBOARD_PORT="${HOMERUNNER_DASHBOARD_PORT:-4780}"
+
+  # 2. Target
+  while true; do
+    answer="$(ask "GitHub repository (owner/repo) or organization" "${HOMERUNNER_TARGET:-}")"
+    if target="$(normalize_target "$answer")"; then break; fi
+    say "Use owner/repo for a repository, or the organization's name (such as acme/web or acme)."
+  done
+  HOMERUNNER_TARGET="$target"
+fi
+owner="${HOMERUNNER_TARGET%%/*}"
+if [[ "$HOMERUNNER_TARGET" == */* ]]; then
+  repository=1
+  permission="Administration: read and write"
+else
+  repository=0
+  permission="Self-hosted runners: read and write"
+fi
+
+# 3. Token
+say "Create a fine-grained token at https://github.com/settings/personal-access-tokens/new with:"
+say "  - Resource owner: $owner"
+if ((repository)); then
+  say "  - Repository access: only $HOMERUNNER_TARGET"
+  say "  - Repository permission: $permission"
+else
+  say "  - Organization permission: $permission"
+fi
+while true; do
+  printf 'GitHub token%s: ' "${stored_token:+ (Enter keeps the stored one)}" >&2
+  read -rs token || [[ -n "$token" ]] || no_answer
+  printf '\n' >&2
+  HOMERUNNER_TOKEN="${token:-$stored_token}"
+  if [[ -z "$HOMERUNNER_TOKEN" ]]; then continue; fi
+  if visibility="$(github_check "$HOMERUNNER_TARGET")"; then break; else status=$?; fi
+  case "$status" in
+    2) say "Could not reach GitHub." ;;
+    3) fail "The token was refused by GitHub (HTTP 401): it is wrong, expired or revoked. Create one as above, then run ./install again." ;;
+    4) fail "The token lacks the permission $permission on $HOMERUNNER_TARGET (HTTP 403). Give it that permission, then run ./install again." ;;
+    5) fail "$HOMERUNNER_TARGET was not found or not visible to this token (HTTP 404). Check the name (an organization, or owner/repo), the token's resource owner and its repository access, then run ./install again." ;;
+    *) fail "GitHub gave an unexpected answer. Run ./install again later." ;;
+  esac
+done
+unset token stored_token
+
+# 4. Public repositories: a pull request from anyone could run code here
+if ((!draining)); then
+  if ((!repository)); then
+    say "Warning: if a runner group of $owner allows public repositories, a pull request from anyone to one of them can run code on this PC, unless approval is required for outside contributors' workflows: https://github.com/organizations/$owner/settings/actions"
+  elif [[ "$visibility" == public ]]; then
+    say "Warning: $HOMERUNNER_TARGET is public. A pull request from anyone can run code on this PC, unless approval is required for outside contributors' workflows: https://github.com/$HOMERUNNER_TARGET/settings/actions"
+    answer="$(ask "Type yes to use this PC for it anyway" "")"
+    [[ "$answer" == yes ]] || fail "Stopped. Nothing was saved."
+  fi
+fi
+
+# 5. Runner group (an organization's only; a repository's runners are in its default group)
+if ((repository)); then
+  HOMERUNNER_RUNNER_GROUP="${HOMERUNNER_RUNNER_GROUP:-Default}"
+else
+  groups="$(github_groups "$owner")" || fail "Could not read the runner groups from GitHub. Run ./install again."
+  say "Runner groups: $(tr '\n' ' ' <<< "$groups")"
+  while true; do
+    HOMERUNNER_RUNNER_GROUP="$(ask "Runner group" "${HOMERUNNER_RUNNER_GROUP:-Default}")"
+    if ! usable_group_name "$HOMERUNNER_RUNNER_GROUP"; then
+      say "This runner group's name cannot be used here."
+    elif grep -Fxq -- "$HOMERUNNER_RUNNER_GROUP" <<< "$groups"; then
+      break
+    else
+      say "No runner group has that name."
+    fi
+  done
+fi
+
+# During a drain the rest stays as it is (the workers still run in the slice); down finishes with the new token.
+if ((draining)); then
+  save_config
+  say "Saved. Run homerunner down to finish stopping the runners."
+  exit 0
+fi
+
+# 6. Sizing
+while true; do
+  HOMERUNNER_SLOTS="$(ask "Runners (1 to 8)" "$default_slots")"
+  HOMERUNNER_CPUS="$(ask "CPUs for each runner" "$default_cpus")"
+  HOMERUNNER_MEMORY_GIB="$(ask "Memory for each runner, GiB" "$default_memory")"
+  if check_sizing "$HOMERUNNER_SLOTS" "$HOMERUNNER_CPUS" "$HOMERUNNER_MEMORY_GIB" \
+    "$(host_cpus)" "$(host_memory_gib)"; then break; fi
+done
+
+# 7. Low-priority slice (needs systemd as Docker's cgroup driver, and sudo once)
+# HOMERUNNER_CGROUP_PARENT is read by save_config through indirection.
+# shellcheck disable=SC2034
+HOMERUNNER_CGROUP_PARENT=""
+if [[ "$(docker info --format '{{.CgroupDriver}}' 2> /dev/null)" == systemd ]]; then
+  if confirm "Run the runners at low priority, so your desktop wins the CPU? This needs sudo once. Use low priority? (y/n)" y; then
+    cpu_quota=$((HOMERUNNER_SLOTS * HOMERUNNER_CPUS * 100))
+    memory_max=$((HOMERUNNER_SLOTS * HOMERUNNER_MEMORY_GIB))
+    if {
+      printf '[Unit]\nDescription=homerunner, low priority\n\n[Slice]\n'
+      printf 'CPUWeight=20\nIOWeight=20\nCPUQuota=%s%%\nMemoryMax=%sG\n' "$cpu_quota" "$memory_max"
+    } | sudo tee "$SLICE_FILE" > /dev/null && sudo systemctl daemon-reload; then
+      # shellcheck disable=SC2034
+      HOMERUNNER_CGROUP_PARENT=homerunner.slice
+    else
+      say "Could not install the low-priority group. $NO_PRIORITY_NOTE"
+    fi
+  else
+    say "$NO_PRIORITY_NOTE"
+  fi
+else
+  say "Docker does not use systemd for cgroups. $NO_PRIORITY_NOTE"
+fi
+
+# 8. Configuration, then the runner image, pulled now so the first up does not wait for it
+save_config
+pull_runner_image
+
+# 9. Link
+mkdir -p "$(dirname "$HOMERUNNER_LINK")"
+ln -sfn "$HOMERUNNER_REPO_DIR/bin/homerunner" "$HOMERUNNER_LINK"
+case ":$PATH:" in
+  *":$(dirname "$HOMERUNNER_LINK"):"*) ;;
+  *) say "Add $(dirname "$HOMERUNNER_LINK") to your PATH to run homerunner." ;;
+esac
+say "Installed. Start the runners with: homerunner up"

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+. "$(dirname "$(readlink -f "$0")")/_lib.sh"
+stub_record "$@"
+# Lets a test see what a compose call inherits, including whether it carried the drain setting.
+if [[ "${1:-}" == compose ]]; then
+  echo "docker: HOMERUNNER_REPO_DIR=${HOMERUNNER_REPO_DIR:-}" >> "$STUB_LOG"
+  echo "docker: HOMERUNNER_SLOTS=${HOMERUNNER_SLOTS:-}" >> "$STUB_LOG"
+fi
+# A manager told to stop (compose stop or down) finishes the registration it had begun: the n-th such call puts
+# the answers a test left in $STUB_DIR/stopping.<n>/ in place.
+if [[ "${1:-}" == compose && (" $* " == *" stop "* || " $* " == *" down "*) ]]; then
+  stopping=$(($(cat "$STUB_DIR/stopping.calls" 2> /dev/null || echo 0) + 1))
+  echo "$stopping" > "$STUB_DIR/stopping.calls"
+  if [[ -d "$STUB_DIR/stopping.$stopping" ]]; then cp -a "$STUB_DIR/stopping.$stopping/." "$STUB_DIR/"; fi
+fi
+stub_answer "$@"

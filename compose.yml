@@ -1,0 +1,64 @@
+# homerunner's services, run by bin/homerunner through `compose` in lib/common.sh (project homerunner, the
+# settings from ~/.config/homerunner/env). HOMERUNNER_REPO_DIR is this checkout.
+services:
+  # Trusted lifecycle manager, not a GitHub job runner: it holds the token and the Docker socket, and starts
+  # every runner as a fresh one-job container that gets neither. Single instance; do not scale this service.
+  manager:
+    image: python:3.13-alpine
+    command: ["python3", "-u", "/app/manager.py"]
+    restart: "no"
+    # Docker's init as PID 1: a stop that comes before the manager has set its SIGTERM handler still ends it.
+    init: true
+    environment:
+      # Empty values give manager.py's defaults.
+      HOMERUNNER_TOKEN: ${HOMERUNNER_TOKEN:-}
+      HOMERUNNER_TARGET: ${HOMERUNNER_TARGET:-}
+      HOMERUNNER_SLOTS: ${HOMERUNNER_SLOTS:-}
+      HOMERUNNER_CPUS: ${HOMERUNNER_CPUS:-}
+      HOMERUNNER_MEMORY_GIB: ${HOMERUNNER_MEMORY_GIB:-}
+      HOMERUNNER_LABELS: ${HOMERUNNER_LABELS:-}
+      HOMERUNNER_RUNNER_GROUP: ${HOMERUNNER_RUNNER_GROUP:-}
+      HOMERUNNER_IMAGE: ${HOMERUNNER_IMAGE:-}
+      HOMERUNNER_CGROUP_PARENT: ${HOMERUNNER_CGROUP_PARENT:-}
+    volumes:
+      - ${HOMERUNNER_REPO_DIR:?}/manager:/app:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: ["ALL"]
+    # Reads this checkout's read-only mount whatever its host permissions (a restrictive umask or ACL).
+    cap_add: ["DAC_READ_SEARCH"]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import os,time; assert time.time()-os.stat('/tmp/runner-manager-heartbeat').st_mtime < 90",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5m
+    stop_grace_period: 45s
+  dashboard:
+    image: python:3.13-alpine
+    restart: "no"
+    command: ["python3", "-u", "/app/server.py"]
+    environment:
+      HOMERUNNER_CPUS: ${HOMERUNNER_CPUS:-}
+      HOMERUNNER_MEMORY_GIB: ${HOMERUNNER_MEMORY_GIB:-}
+      HOMERUNNER_DASHBOARD_PORT: ${HOMERUNNER_DASHBOARD_PORT:-4780}
+    volumes:
+      - ${HOMERUNNER_REPO_DIR:?}/dashboard:/app:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    ports:
+      - "127.0.0.1:${HOMERUNNER_DASHBOARD_PORT:-4780}:8000"
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    # Reads this checkout's read-only mount whatever its host permissions (a restrictive umask or ACL).
+    cap_add: ["DAC_READ_SEARCH"]

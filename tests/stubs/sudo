@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+. "$(dirname "$(readlink -f "$0")")/_lib.sh"
+stub_record "$@"
+# Saves the content of a "sudo tee <file>" so a test can assert it.
+if [[ "${1:-}" == tee ]]; then cat > "$STUB_DIR/sudo.tee.stdin"; fi
+stub_answer "$@"

@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Answers GitHub's API by HTTP code. A call is one of three kinds: repo (/repos/<owner>/<repo>), runners
+# (/repos/<owner>/<repo>/actions/runners) or groups (/orgs/<owner>/actions/runner-groups). It answers with the
+# body in $STUB_DIR/curl.<kind>.body (a private repository, no runners, three groups when absent), then a line
+# with the code in $STUB_DIR/curl.<kind>.code (200 when absent), as curl -w '\n%{http_code}' does.
+# The token comes on stdin (--config -), unescaped as curl does: without one the answer is 401, and so with one
+# other than $STUB_DIR/curl.token when that file exists; one that starts with "offline" exits 6 (could not
+# resolve host). Never logs the token.
+# A call without --config - (the dashboard's /api/state) answers like the other stubs (tests/stubs/_lib.sh).
+. "$(dirname "$(readlink -f "$0")")/_lib.sh"
+stub_record "$@"
+if [[ " $* " != *" --config - "* ]]; then
+  stub_answer "$@"
+  exit
+fi
+# Only a well-quoted value: a quote inside it must be escaped, as in curl's config syntax.
+token="$(sed -n 's/^header = "Authorization: Bearer \(\([^"\\]\|\\.\)*\)"$/\1/p' | sed 's/\\\(.\)/\1/g')"
+if [[ "$token" == offline* ]]; then exit 6; fi
+if [[ -f "$STUB_DIR/curl.token" && "$token" != "$(cat "$STUB_DIR/curl.token")" ]]; then token=""; fi
+case "${!#}" in
+  https://api.github.com/orgs/*/actions/runner-groups*)
+    kind=groups
+    # The third group's name starts with an unbalanced quote, which the configuration file cannot hold.
+    body='{"total_count":3,"runner_groups":[{"id":1,"name":"Default"},{"id":2,"name":"Other"},{"id":3,"name":"\"Ops"}]}'
+    ;;
+  https://api.github.com/repos/*/*/actions/runners*)
+    kind=runners
+    body='{"total_count":0,"runners":[]}'
+    ;;
+  https://api.github.com/repos/*/*)
+    kind=repo
+    body='{"private":true,"visibility":"private"}'
+    ;;
+  *)
+    echo "curl stub: no answer for ${!#}" >&2
+    exit 1
+    ;;
+esac
+code="$(cat "$STUB_DIR/curl.$kind.code" 2> /dev/null || echo 200)"
+if [[ -f "$STUB_DIR/curl.$kind.body" ]]; then body="$(cat "$STUB_DIR/curl.$kind.body")"; fi
+if [[ -z "$token" ]]; then
+  code=401
+  body='{"message":"Requires authentication"}'
+fi
+printf '%s\n%s' "$body" "$code"
