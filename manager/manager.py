@@ -18,6 +18,13 @@ HEARTBEAT = Path("/tmp/runner-manager-heartbeat")
 REPULL_SECONDS = 6 * 60 * 60  # Fresh runner images keep in-job runner updates rare.
 DEFAULT_IMAGE = "ghcr.io/actions/actions-runner:latest"
 RUNNER_HOME = "/home/runner"
+# What a worker runs. GitHub's image lists only the sudo group in /etc/sudoers, so root itself may not use
+# sudo there; the first line allows it, then run.sh takes over with the arguments (--jitconfig <config>).
+# run.sh, not the image's entrypoint: it applies a runner update and restarts in place.
+ENTRYPOINT = ["/bin/sh", "-c",
+              'grep -qs "^root " /etc/sudoers || printf "root ALL=(ALL:ALL) NOPASSWD:ALL\\n" >> /etc/sudoers 2> /dev/null\n'
+              'exec ' + RUNNER_HOME + '/run.sh "$@"',
+              "run.sh"]
 POOL_LABEL = "io.github.yh-team.homerunner.pool"
 NAME_LABEL = "io.github.yh-team.homerunner.runner-name"
 IMAGE_LABEL = "io.github.yh-team.homerunner.runner-image"
@@ -255,7 +262,7 @@ def isolation_problems(slot, worker):
     env = config.get("Env") or []
     command = config.get("Cmd") or []
     checks = {
-        "entrypoint": config.get("Entrypoint") == [RUNNER_HOME + "/run.sh"],
+        "entrypoint": config.get("Entrypoint") == ENTRYPOINT,
         "command": len(command) == 2 and command[0] == "--jitconfig",
         "user": config.get("User") == slot.user,
         "env": set(slot.env).issubset(set(env)),
@@ -282,10 +289,9 @@ def owned_runner_name(slot, worker):
 
 
 def worker_config(slot, image, jit_config, runner_name, parent):
-    # run.sh, not the image's entrypoint: it applies a runner update and restarts in place.
     config = {
         "Image": image,
-        "Entrypoint": [RUNNER_HOME + "/run.sh"],
+        "Entrypoint": ENTRYPOINT,
         "Cmd": ["--jitconfig", jit_config],
         "User": slot.user,
         "WorkingDir": RUNNER_HOME,

@@ -154,7 +154,12 @@ class WorkerConfig(unittest.TestCase):
 
     def test_fields(self):
         c, host = self.config, self.config["HostConfig"]
-        self.assertEqual(c["Entrypoint"], ["/home/runner/run.sh"])
+        # A shell that lets root use sudo, then hands over to run.sh with the arguments.
+        self.assertEqual(c["Entrypoint"][:2], ["/bin/sh", "-c"])
+        self.assertEqual(c["Entrypoint"][3], "run.sh")
+        self.assertIn("NOPASSWD", c["Entrypoint"][2])
+        self.assertTrue(c["Entrypoint"][2].endswith('exec /home/runner/run.sh "$@"'))
+        self.assertNotIn("CFG", c["Entrypoint"][2])
         self.assertEqual(c["Cmd"], ["--jitconfig", "CFG"])
         self.assertEqual(c["User"], "root")
         self.assertIn("RUNNER_ALLOW_RUNASROOT=1", c["Env"])
