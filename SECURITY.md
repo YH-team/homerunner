@@ -13,7 +13,8 @@ homerunner runs code from your workflows on your own PC. Read this before pointi
 ## What a job cannot reach
 
 - The Docker socket, your files (no host folders are mounted), or privileged mode.
-- Raw sockets: `ping` and other raw-socket tools do not work in jobs.
+- Raw sockets (crafted packets, packet capture). `ping` still works, through Docker's unprivileged
+  ICMP sockets.
 - The token. Only the manager container holds it. A worker gets a one-time registration for one job.
 
 The manager and the dashboard do hold the Docker socket, which is root-equivalent on this PC. They run from
