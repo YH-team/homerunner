@@ -397,6 +397,38 @@ class Pool:
         return 300
 
 
+def image_reference(text):
+    """The image name with a tag: `:latest` is added when it has neither a tag nor a digest."""
+    if not re.fullmatch(r"[A-Za-z0-9_.:/@-]+", text):
+        raise Failure("Set HOMERUNNER_IMAGE to an image name.")
+    if "@" in text or ":" in text.rpartition("/")[2]:
+        return text
+    return text + ":latest"
+
+
+def resolve_image(docker, image, pulling, fallback=True):
+    """The image ID. With pulling, pulls first; a failed pull uses the local copy (if fallback) or fails."""
+    quoted = urllib.parse.quote(image, safe="")
+    try:
+        if pulling:
+            try:
+                docker.request("POST", "/images/create?fromImage=" + quoted, stream=True)
+            except Failure:
+                if not fallback:
+                    raise
+                image_id = docker.request("GET", "/images/" + quoted + "/json")["Id"]
+                print("Worker image pull failed; using the local copy.", flush=True)
+                return image_id
+        return docker.request("GET", "/images/" + quoted + "/json")["Id"]
+    except (Failure, KeyError, TypeError):
+        raise Failure("Worker image pull failed.") from None
+
+
+def startup_image(docker, image, slots):
+    """The image ID the pool starts with; None, with no request, when no slot takes jobs."""
+    return resolve_image(docker, image, True) if slots else None
+
+
 def main():
     token = os.environ.pop("HOMERUNNER_TOKEN", "")
     if not token:
@@ -407,15 +439,12 @@ def main():
     if parent is not None:
         print(f"Workers run in {parent}.", flush=True)
     image = os.environ.get("HOMERUNNER_IMAGE", "").strip() or DEFAULT_IMAGE
+    image = image_reference(image)
     group_name = None if target[1] else os.environ.get("HOMERUNNER_RUNNER_GROUP", "").strip() or "Default"
     docker = Docker()
 
-    def pull():
-        # Each worker uses the resolved immutable image ID of the latest pull.
-        docker.request("POST", "/images/create?fromImage=" + urllib.parse.quote(image, safe=""), stream=True)
-        return docker.request("GET", "/images/" + urllib.parse.quote(image, safe="") + "/json")["Id"]
-
-    pool = Pool(docker, GitHub(token, api_base(*target), group_name), pull(), parent)
+    pool = Pool(docker, GitHub(token, api_base(*target), group_name),
+                startup_image(docker, image, slots), parent)
     pulled = time.monotonic()
     stopping = False
 
@@ -430,9 +459,9 @@ def main():
     due = {slot.name: 0.0 for slot in [*slots, *retired]}
     while not stopping:
         HEARTBEAT.touch()
-        if time.monotonic() - pulled > REPULL_SECONDS:
+        if slots and time.monotonic() - pulled > REPULL_SECONDS:
             try:
-                previous, pool.image = pool.image, pull()
+                previous, pool.image = pool.image, resolve_image(docker, image, True, fallback=False)
                 if previous != pool.image:
                     try:
                         docker.request("DELETE", "/images/" + previous)

@@ -8,7 +8,8 @@ from contextlib import redirect_stdout
 from unittest import mock
 
 from manager import (ARCH, Failure, GitHub, Pool, Slot, api_base, build_slots, cgroup_parent,
-                     isolation_problems, owned_runner_name, parse_labels, parse_target, worker_config)
+                     image_reference, isolation_problems, owned_runner_name, parse_labels, parse_target,
+                     resolve_image, startup_image, worker_config)
 
 POOL_LABEL = "io.github.yh-team.homerunner.pool"
 NAME_LABEL = "io.github.yh-team.homerunner.runner-name"
@@ -341,6 +342,84 @@ class PoolTests(unittest.TestCase):
         self.assertIn(("DELETE", "/containers/abc?v=true&force=true"), docker.calls)
         self.assertIn("homerunner-1: removed its worker; HOMERUNNER_SLOTS no longer includes this slot.",
                       out.getvalue())
+
+
+class ImageReference(unittest.TestCase):
+    def test_unchanged_with_tag_or_digest(self):
+        for text in (IMAGE, "localhost:5000/repo:v1", "repo:tag", "repo@sha256:abc"):
+            self.assertEqual(image_reference(text), text)
+
+    def test_latest_appended_without_tag(self):
+        self.assertEqual(image_reference("repo"), "repo:latest")
+        self.assertEqual(image_reference("localhost:5000/repo"), "localhost:5000/repo:latest")
+
+    def test_bad(self):
+        for text in ("", "   ", "a b", "repo;rm", "repo\n"):
+            with self.assertRaises(Failure) as caught:
+                image_reference(text)
+            self.assertEqual(str(caught.exception), "Set HOMERUNNER_IMAGE to an image name.")
+
+
+class ImageDocker:
+    def __init__(self, pull_fails=False, lookup_fails=False):
+        self.pull_fails, self.lookup_fails, self.calls = pull_fails, lookup_fails, []
+
+    def request(self, method, path, data=None, missing=False, stream=False):
+        self.calls.append((method, path))
+        if method == "POST":
+            if self.pull_fails:
+                raise Failure("Docker request failed (HTTP 404); no replacement launched.")
+            return None
+        if self.lookup_fails:
+            raise Failure("Docker request failed (HTTP 404); no replacement launched.")
+        return {"Id": "sha256:feed"}
+
+
+class ResolveImage(unittest.TestCase):
+    def test_pull_ok(self):
+        docker = ImageDocker()
+        self.assertEqual(resolve_image(docker, IMAGE, True), "sha256:feed")
+        self.assertEqual([c[0] for c in docker.calls], ["POST", "GET"])
+
+    def test_pull_fails_local_copy(self):
+        docker = ImageDocker(pull_fails=True)
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(resolve_image(docker, IMAGE, True), "sha256:feed")
+        self.assertIn("Worker image pull failed; using the local copy.", out.getvalue())
+
+    def test_pull_fails_no_local_copy(self):
+        docker = ImageDocker(pull_fails=True, lookup_fails=True)
+        with self.assertRaises(Failure) as caught:
+            resolve_image(docker, IMAGE, True)
+        self.assertEqual(str(caught.exception), "Worker image pull failed.")
+
+    def test_refresh_without_fallback_fails(self):
+        docker = ImageDocker(pull_fails=True)
+        with self.assertRaises(Failure) as caught:
+            resolve_image(docker, IMAGE, True, fallback=False)
+        self.assertEqual(str(caught.exception), "Worker image pull failed.")
+
+    def test_lookup_only(self):
+        docker = ImageDocker()
+        self.assertEqual(resolve_image(docker, IMAGE, False), "sha256:feed")
+        self.assertEqual([c[0] for c in docker.calls], ["GET"])
+
+    def test_no_active_slots_makes_no_image_request(self):
+        docker = ImageDocker(pull_fails=True, lookup_fails=True)
+        self.assertIsNone(startup_image(docker, IMAGE, []))
+        self.assertEqual(docker.calls, [])
+
+    def test_active_slots_resolve(self):
+        docker = ImageDocker()
+        self.assertEqual(startup_image(docker, IMAGE, [make_slot()]), "sha256:feed")
+
+    def test_pool_retires_without_an_image(self):
+        slot = make_slot()
+        worker = inspected(worker_config(slot, IMAGE, "CFG", slot.name + "-" + HEX, None), "exited")
+        docker, github = FakeDocker(worker), FakeGitHub()
+        with redirect_stdout(io.StringIO()):
+            Pool(docker, github, None, None).retire(slot)
+        self.assertIn(("DELETE", "/containers/abc?v=true"), docker.calls)
 
 
 if __name__ == "__main__":
