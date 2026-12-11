@@ -49,6 +49,7 @@ services:
     restart: "no"
     command: ["python3", "-u", "/app/server.py"]
     environment:
+      HOMERUNNER_TARGET: ${HOMERUNNER_TARGET:-}
       HOMERUNNER_CPUS: ${HOMERUNNER_CPUS:-}
       HOMERUNNER_MEMORY_GIB: ${HOMERUNNER_MEMORY_GIB:-}
       HOMERUNNER_DASHBOARD_PORT: ${HOMERUNNER_DASHBOARD_PORT:-4780}

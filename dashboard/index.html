@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>homerunner</title>
+<style>
+/* YH-team tokens (yhteam-design tokens.css), the subset this page uses. Dark is the default; light follows the system. */
+:root {
+  color-scheme: dark;
+  --radius: 0.75rem;
+  --brand-teal: oklch(0.8 0.1 182);
+  --brand-violet: oklch(0.64 0.21 300);
+  --brand-gradient: linear-gradient(100deg, var(--brand-teal), var(--brand-violet));
+  --brand-mark: var(--brand-teal);
+  --background: oklch(0.145 0.012 285);
+  --foreground: oklch(0.97 0.004 285);
+  --surface: oklch(0.18 0.015 285);
+  --muted: oklch(0.24 0.018 285);
+  --muted-foreground: oklch(0.72 0.02 285);
+  --border: oklch(1 0 0 / 9%);
+  --ring: var(--brand-teal);
+  --series-1: #25a897;
+  --series-2: #9657e8;
+  --ok: #52cd86;
+  --warn: #e9ab2b;
+  --bad: #fc5855;
+  --idle: var(--muted-foreground);
+  --glow: oklch(0.64 0.21 300 / 30%);
+  --glow-teal: oklch(0.8 0.1 182 / 10%);
+  --selection: oklch(0.64 0.21 300 / 45%);
+  --font-display: "Space Grotesk", system-ui, sans-serif;
+  --font-sans: "IBM Plex Sans", system-ui, sans-serif;
+  --text-title: 1.5rem;
+  --text-title--line-height: 2rem;
+  --text-stat: 1.75rem;
+  --text-stat--line-height: 2.25rem;
+  --text-label: 0.8rem;
+  --text-label--line-height: 1.25rem;
+  --text-table: 0.8125rem;
+  --text-table--line-height: 1.25rem;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --background: oklch(0.985 0.003 285);
+    --foreground: oklch(0.2 0.02 285);
+    --surface: oklch(1 0 0);
+    --muted: oklch(0.955 0.006 285);
+    --muted-foreground: oklch(0.48 0.02 285);
+    --border: oklch(0.2 0.02 285 / 10%);
+    --ring: oklch(0.6 0.105 182);
+    --brand-mark: oklch(0.6 0.105 182);
+    --series-1: #0f9485;
+    --series-2: #8038d1;
+    --ok: #1f9d57;
+    --warn: #b87900;
+    --bad: #d63a3a;
+    --glow: oklch(0.64 0.21 300 / 13%);
+    --glow-teal: oklch(0.8 0.1 182 / 12%);
+    --selection: oklch(0.64 0.21 300 / 25%);
+  }
+}
+html { background: var(--background); }
+body {
+  margin: 0; background: var(--background); color: var(--foreground);
+  font-family: var(--font-sans); font-size: 0.875rem; line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+h1, h2 { font-family: var(--font-display); letter-spacing: -0.02em; margin: 0; }
+::selection { background: var(--selection); color: var(--foreground); }
+.num { font-variant-numeric: tabular-nums; }
+.eyebrow {
+  display: inline-flex; align-items: center; gap: 0.75rem; font-family: var(--font-display);
+  font-size: 0.72rem; font-weight: 500; letter-spacing: 0.32em; text-transform: uppercase; color: var(--muted-foreground);
+}
+.eyebrow::before { content: ""; width: 1.75rem; height: 1px; background: var(--brand-gradient); }
+.page-glow { position: relative; isolation: isolate; }
+.page-glow::before {
+  content: ""; position: absolute; inset: -6rem 0 auto; height: 30rem; z-index: -1; pointer-events: none;
+  background: radial-gradient(ellipse 55% 70% at 55% 0%, var(--glow), transparent 70%),
+              radial-gradient(ellipse 35% 55% at 10% 0%, var(--glow-teal), transparent 70%);
+}
+
+main { max-width: 1400px; margin: 0 auto; padding: 2rem 1.25rem 3rem; }
+header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 1rem; margin-bottom: 1.5rem; }
+h1 { font-size: var(--text-title); line-height: var(--text-title--line-height); margin-top: 0.5rem; }
+.summary { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; font-size: var(--text-label); color: var(--muted-foreground); }
+.status { display: inline-flex; gap: 0.4rem; align-items: center; font-weight: 500; }
+.status .icon { font-size: 0.85em; }
+.ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); } .idle { color: var(--idle); }
+.busy { color: var(--brand-mark); }
+
+.panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.banner { padding: 0.75rem 1rem; margin-bottom: 1rem; border-color: var(--warn); color: var(--warn); font-weight: 500; }
+.notice { padding: 2rem 1.25rem; text-align: center; }
+.notice h2 { font-size: 1.1rem; margin-bottom: 0.25rem; }
+.notice p { margin: 0; color: var(--muted-foreground); }
+
+.eyebrow-row { margin: 1.75rem 0 0.75rem; }
+.runner {
+  display: grid; grid-template-columns: 7rem 1fr 2fr; gap: 0.75rem 1.5rem; align-items: center;
+  padding: 1rem 1.25rem; margin-bottom: 0.75rem;
+}
+.runner .name { font-family: var(--font-display); font-size: 1.05rem; }
+.job { min-width: 0; }
+.job .title { overflow-wrap: anywhere; }
+.job .sub { font-size: var(--text-label); line-height: var(--text-label--line-height); color: var(--muted-foreground); }
+.meters { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem 1.5rem; }
+.meter .label { display: flex; justify-content: space-between; gap: 0.5rem; font-size: var(--text-label); line-height: var(--text-label--line-height); color: var(--muted-foreground); }
+.track { height: 0.5rem; border-radius: 999px; background: var(--muted); overflow: hidden; }
+.fill { height: 100%; border-radius: 999px; transition: width 0.4s; }
+.fill.cpu { background: var(--series-1); } .fill.mem { background: var(--series-2); }
+
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 0.75rem; }
+.tile { padding: 1rem 1.25rem; }
+.tile .label { font-size: var(--text-label); line-height: var(--text-label--line-height); color: var(--muted-foreground); }
+.tile .value { font-family: var(--font-display); font-size: var(--text-stat); line-height: var(--text-stat--line-height); }
+.tile .sub { font-size: var(--text-label); line-height: var(--text-label--line-height); color: var(--muted-foreground); }
+
+table { width: 100%; border-collapse: collapse; font-size: var(--text-table); line-height: var(--text-table--line-height); }
+th { text-align: left; font-weight: 400; color: var(--muted-foreground); }
+th, td { padding: 0.55rem 1.25rem; border-bottom: 1px solid var(--border); }
+tr:last-child td { border-bottom: 0; }
+td.right, th.right { text-align: right; }
+td.wrap { overflow-wrap: anywhere; }
+.empty { padding: 1rem 1.25rem; color: var(--muted-foreground); }
+
+footer { margin-top: 1.5rem; font-size: var(--text-label); color: var(--muted-foreground); }
+.stale #content { opacity: 0.55; }
+@media (prefers-reduced-motion: reduce) { .fill { transition: none; } }
+@media (max-width: 760px) {
+  .runner { grid-template-columns: 1fr; }
+  .meters { grid-template-columns: 1fr; }
+  th, td { padding: 0.55rem 0.75rem; }
+}
+</style>
+</head>
+<body>
+<div class="page-glow">
+<main>
+  <header>
+    <div>
+      <span class="eyebrow">Local runners <span id="target"></span></span>
+      <h1>homerunner</h1>
+    </div>
+    <div class="summary" id="summary"></div>
+  </header>
+  <div id="content"><div class="panel notice"><p>Loading…</p></div></div>
+  <footer id="footer"></footer>
+</main>
+</div>
+<script>
+"use strict";
+var POLL_MS = 2000;
+var STALE_AFTER_MS = 6000;
+var lastGood = 0;
+
+function el(tag, className, text) {
+  var node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = text;
+  return node;
+}
+
+function duration(seconds) {
+  var s = Math.max(0, Math.round(seconds));
+  var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  if (h) return h + " h " + m + " m";
+  if (m) return m + " m " + String(s % 60).padStart(2, "0") + " s";
+  return s + " s";
+}
+function gib(bytes) { return (bytes / 1073741824).toFixed(1); }
+function cores(n) { return n.toFixed(1); }
+
+var MANAGER = {
+  healthy: ["ok", "✓", "healthy"],
+  starting: ["warn", "▲", "starting"],
+  unhealthy: ["bad", "✕", "unhealthy"],
+  stopped: ["bad", "✕", "stopped"]
+};
+var PHASE = {
+  busy: ["busy", "●", "busy"],
+  idle: ["idle", "○", "idle"],
+  starting: ["warn", "▲", "starting"]
+};
+// The runner's result words: success, failure, cancelled; anything else (unknown included) is neutral.
+var SUCCESS = ["✓", "ok"], FAILURE = ["✕", "bad"], CANCELLED = ["▲", "warn"], NEUTRAL = ["○", "idle"];
+var RESULT = {
+  Succeeded: SUCCESS, SucceededWithIssues: SUCCESS,
+  Failed: FAILURE, Abandoned: FAILURE,
+  Canceled: CANCELLED, Cancelled: CANCELLED, Skipped: CANCELLED
+};
+
+function status(kind, icon, word) {
+  var node = el("span", "status " + kind);
+  node.append(el("span", "icon", icon), el("span", null, word));
+  return node;
+}
+
+function meter(kind, label, valueText, used, limit) {
+  var box = el("div", "meter");
+  var head = el("div", "label");
+  head.append(el("span", null, label), el("span", "num", valueText));
+  var track = el("div", "track");
+  var fill = el("div", "fill " + kind);
+  var share = limit ? Math.min(100, Math.max(0, used / limit * 100)) : 0;
+  fill.style.width = share + "%";
+  track.append(fill);
+  box.append(head, track);
+  return box;
+}
+
+function runnerRow(runner, limits) {
+  var row = el("div", "panel runner");
+  var phase = PHASE[runner.phase] || PHASE.starting;
+  var name = el("div");
+  name.append(el("div", "name", runner.slot), status(phase[0], phase[1], phase[2]));
+
+  var job = el("div", "job");
+  if (runner.phase === "busy") {
+    job.append(el("div", "title", runner.job), el("div", "sub num", "running " + duration(runner.job_seconds)));
+  } else if (runner.phase === "idle") {
+    job.append(el("div", "title", "Waiting for a job"));
+  } else {
+    job.append(el("div", "title", "Starting"), el("div", "sub", "No log line from the runner yet"));
+  }
+
+  var meters = el("div", "meters");
+  var cpuLimit = limits.cpus;
+  var memLimit = limits.memory_bytes;
+  meters.append(
+    meter("cpu", "CPU", cores(runner.cpu_cores) + (cpuLimit ? " / " + cpuLimit : " cores"), runner.cpu_cores, cpuLimit),
+    meter("mem", "Memory", gib(runner.memory_bytes) + (memLimit ? " / " + gib(memLimit) + " GiB" : " GiB"), runner.memory_bytes, memLimit)
+  );
+  row.append(name, job, meters);
+  return row;
+}
+
+function tile(label, value, sub) {
+  var box = el("div", "panel tile");
+  box.append(el("div", "label", label), el("div", "value num", value), el("div", "sub num", sub));
+  return box;
+}
+
+function recentTable(items) {
+  var panel = el("div", "panel");
+  if (!items.length) {
+    panel.append(el("div", "empty", "No job has finished since the dashboard started."));
+    return panel;
+  }
+  var table = el("table");
+  var head = el("tr");
+  head.append(el("th", null, "Result"), el("th", null, "Job"), el("th", null, "Runner"), el("th", "right", "Took"));
+  var thead = el("thead");
+  thead.append(head);
+  var body = el("tbody");
+  items.forEach(function (item) {
+    var kind = Object.prototype.hasOwnProperty.call(RESULT, item.result) ? RESULT[item.result] : NEUTRAL;
+    var tr = el("tr");
+    var result = el("td");
+    result.append(status(kind[1], kind[0], String(item.result)));
+    tr.append(result, el("td", "wrap", item.job), el("td", null, item.slot), el("td", "right num", duration(item.seconds)));
+    body.append(tr);
+  });
+  table.append(thead, body);
+  panel.append(table);
+  return panel;
+}
+
+function notice(title, text) {
+  var box = el("div", "panel notice");
+  box.append(el("h2", null, title), el("p", null, text));
+  return box;
+}
+
+function summary(data) {
+  var box = document.getElementById("summary");
+  if (!data) { box.replaceChildren(); return; }
+  var m = MANAGER[data.manager] || MANAGER.stopped;
+  var label = el("span", null, "manager:");
+  var parts = [label, status(m[0], m[1], m[2]),
+    el("span", "num", data.runners.length + (data.runners.length === 1 ? " runner" : " runners"))];
+  if (data.manager_up_seconds !== null && data.manager_up_seconds !== undefined) {
+    parts.push(el("span", "num", "up " + duration(data.manager_up_seconds)));
+  }
+  box.replaceChildren.apply(box, parts);
+}
+
+function render(data) {
+  var content = document.getElementById("content");
+  summary(data);
+  document.getElementById("target").textContent = data && data.target ? "for " + data.target : "";
+  if (!data || (data.manager === "stopped" && !data.runners.length)) {
+    content.replaceChildren(notice("The runners are not up.", "Run homerunner up."));
+    return;
+  }
+  var parts = [];
+  if (data.draining) {
+    parts.push(el("div", "panel banner", "Stopping: waiting for running jobs"));
+  }
+  parts.push(el("div", "eyebrow eyebrow-row", "Runners"));
+  if (!data.runners.length) {
+    parts.push(notice("Waiting for the first runner to start", "The manager is starting. This takes a minute."));
+  } else {
+    data.runners.forEach(function (runner) { parts.push(runnerRow(runner, data.limits)); });
+  }
+
+  var host = data.host;
+  var used = data.runners.reduce(function (sum, r) { return sum + r.cpu_cores; }, 0);
+  var usedMem = data.runners.reduce(function (sum, r) { return sum + r.memory_bytes; }, 0);
+  var stats = el("div", "stats");
+  stats.append(
+    tile("This PC: CPU", host.cpu_percent.toFixed(0) + " %", "of " + host.cpus + " cores"),
+    tile("This PC: memory", gib(host.memory_used_bytes) + " GiB", "of " + gib(host.memory_total_bytes) + " GiB"),
+    tile("Runners use", cores(used) + " cores", gib(usedMem) + " GiB of memory")
+  );
+  parts.push(el("div", "eyebrow eyebrow-row", "This PC"), stats);
+  parts.push(el("div", "eyebrow eyebrow-row", "Recent"), recentTable(data.recent));
+  content.replaceChildren.apply(content, parts);
+}
+
+function setFooter(text) { document.getElementById("footer").textContent = text; }
+
+var inFlight = false;
+
+function showData(data) {
+  lastGood = Date.now();
+  document.body.classList.toggle("stale", data.stale === true);
+  try {
+    render(data);
+    setFooter(data.stale === true
+      ? "The dashboard hit an error. Showing the last data."
+      : "Updated " + new Date().toLocaleTimeString() + ". Refreshes every 2 s.");
+  } catch (error) {
+    setFooter("The page could not show the data (" + error.message + ").");
+  }
+}
+
+function showUnreachable(error) {
+  var age = lastGood ? Date.now() - lastGood : Infinity;
+  if (age > STALE_AFTER_MS) {
+    document.body.classList.remove("stale");
+    render(null);
+    setFooter("The dashboard could not reach its server (" + error.message + ").");
+  } else {
+    document.body.classList.add("stale");
+    setFooter("Data from " + Math.round(age / 1000) + " s ago; the server did not answer.");
+  }
+}
+
+function tick() {
+  if (inFlight) return;
+  inFlight = true;
+  fetch("/api/state", { cache: "no-store", signal: AbortSignal.timeout(5000) })
+    .then(function (response) {
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      return response.json();
+    })
+    .then(showData, showUnreachable)
+    .then(function () { inFlight = false; }, function () { inFlight = false; });
+}
+tick();
+setInterval(tick, POLL_MS);
+</script>
+</body>
+</html>
