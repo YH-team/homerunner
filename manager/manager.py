@@ -101,7 +101,8 @@ def build_slots(target):
     memory = whole("HOMERUNNER_MEMORY_GIB", 4, 1, 1024)
     labels = ["self-hosted", "Linux", ARCH] + parse_labels(os.environ.get("HOMERUNNER_LABELS", ""))
     owner = "/".join(part for part in target if part)
-    # Root inside the container: setup-php needs sudo, which no-new-privileges blocks.
+    # Root inside the container: jobs need sudo (for example sudo apt-get install), which no-new-privileges
+    # blocks for any other user.
     slots = [Slot(f"homerunner-{index}", POOL_LABEL, owner, "homerunner", labels, "root",
                   ["RUNNER_ALLOW_RUNASROOT=1"], slot_cpus, memory, 4096, setting)
              for index in range(1, MAX_SLOTS + 1)]
@@ -230,7 +231,8 @@ class GitHub:
             return None
         # GitHub deletes an ephemeral runner after its job, so a remaining one never ran a job.
         for runner in matches:
-            if {item.get("name") for item in runner.get("labels", [])} != set(slot.labels):
+            # GitHub's labels ignore case, and it may return an existing label's casing.
+            if label_names(runner.get("labels", [])) != {label.lower() for label in slot.labels}:
                 raise Failure("Runner ownership/configuration conflict: unexpected labels; registration retained.")
             # GitHub may omit ephemeral; a just-in-time runner is always ephemeral.
             if "ephemeral" in runner and runner["ephemeral"] is not True:
@@ -239,6 +241,12 @@ class GitHub:
                 raise Failure("Runner ownership/configuration conflict: invalid runner ID; registration retained.")
             self.delete(runner["id"])
         return bool(matches)
+
+
+def label_names(labels):
+    """A runner's label names from GitHub, lower-cased; None stands for one without a name."""
+    return {item["name"].lower() if isinstance(item, dict) and isinstance(item.get("name"), str) else None
+            for item in labels}
 
 
 def isolation_problems(slot, worker):
@@ -413,7 +421,10 @@ def resolve_image(docker, image, pulling, fallback=True):
         if pulling:
             try:
                 docker.request("POST", "/images/create?fromImage=" + quoted, stream=True)
-            except Failure:
+            except Failure as error:
+                # Why (a fixed text), on its own line before the shell's exact last line; never twice.
+                if str(error) != "Worker image pull failed.":
+                    print(str(error), flush=True)
                 if not fallback:
                     raise
                 image_id = docker.request("GET", "/images/" + quoted + "/json")["Id"]
@@ -439,7 +450,8 @@ def main():
     if parent is not None:
         print(f"Workers run in {parent}.", flush=True)
     image = os.environ.get("HOMERUNNER_IMAGE", "").strip() or DEFAULT_IMAGE
-    image = image_reference(image)
+    # A drain (no slot takes jobs) never uses the image, so a bad name cannot block it.
+    image = image_reference(image) if slots else None
     group_name = None if target[1] else os.environ.get("HOMERUNNER_RUNNER_GROUP", "").strip() or "Default"
     docker = Docker()
 

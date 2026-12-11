@@ -24,8 +24,13 @@ new_sandbox() {
   export HOMERUNNER_HOST_CPUS=16 HOMERUNNER_HOST_MEMORY_GIB=30
   # A path that never exists, so no test reaches this machine's own slice file; a test that needs one sets its own.
   export HOMERUNNER_SLICE_FILE="$SANDBOX/no-such-dir/homerunner.slice"
+  # cgroup v2, whatever this machine uses; a test of cgroup v1 points this at a file that does not exist.
+  : > "$SANDBOX/cgroup.controllers"
+  export HOMERUNNER_CGROUP_CONTROLLERS="$SANDBOX/cgroup.controllers"
   export STUB_DIR="$SANDBOX/stub" STUB_LOG="$SANDBOX/stub.log"
   : > "$STUB_LOG"
+  # Docker Engine 26's API, the oldest install accepts; a test of an older one writes its own.
+  printf '1.45\n' > "$STUB_DIR/docker.$API_VERSION.out"
   export PATH="$REPO/tests/stubs:$ORIGINAL_PATH"
 }
 ORIGINAL_PATH="$PATH"
@@ -64,6 +69,7 @@ POOL="label=io.github.yh-team.homerunner.pool"
 WORKERS='{{.Names}} {{.State}}'
 MANAGER='label=com.docker.compose.service=manager'
 DASHBOARD='label=com.docker.compose.service=dashboard'
+API_VERSION='{{.Server.APIVersion}}'
 
 # run <command...>: runs it, keeps stdout in $OUT, stderr in $ERR, the exit status in $STATUS.
 run() {

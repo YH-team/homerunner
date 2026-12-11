@@ -13,17 +13,21 @@ homerunner runs code from your workflows on your own PC. Read this before pointi
 ## What a job cannot reach
 
 - The Docker socket, your files (no host folders are mounted), or privileged mode.
+- Raw sockets: `ping` and other raw-socket tools do not work in jobs.
 - The token. Only the manager container holds it. A worker gets a one-time registration for one job.
 
 The manager and the dashboard do hold the Docker socket, which is root-equivalent on this PC. They run from
 this checkout in the unpinned `python:3.13-alpine` image, so `homerunner update` runs new code from this
-repository with that access. The dashboard listens on 127.0.0.1 only.
+repository with that access. The dashboard listens on 127.0.0.1 only. On Docker before 28, a device on the same
+network that can route to the dashboard container's bridge address could still read its read-only state (the
+target, job names and usage).
 
 ## What the token can do
 
 It is a fine-grained personal access token. For a repository it can administer that repository ("Administration:
-read and write"); for an organization it can manage the organization's self-hosted runners. It is in
-`~/.config/homerunner/env` (mode 600) and in the manager's environment. Use the narrowest token you can,
+read and write"), which also lets its holder change the repository's settings and delete it; for an organization
+it can manage the organization's self-hosted runners. It is in `~/.config/homerunner/env` (mode 600) and in the
+manager's environment, so anyone who can use Docker on this PC can read it. Use the narrowest token you can,
 with a short expiry.
 
 ## Public repositories
@@ -36,6 +40,7 @@ workflow files included, on this PC.
 ## Limits of the protection
 
 - Disk space is not capped; a job can fill it.
+- A job that never exits keeps its capped container until `homerunner down --force`.
 - Root in the container is host root after a container escape: there is no user-namespace remapping.
 
 ## Not promised

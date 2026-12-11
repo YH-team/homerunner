@@ -7,8 +7,8 @@ is thrown away when the job ends. You choose the CPUs and memory it may use; you
 
 ## Requirements
 
-- Linux, Docker with the Compose plugin and cgroup v2, `git`, `curl`, `jq`, `bash`, `flock`. Your user must
-  use Docker without sudo. Rootless Docker is not supported.
+- Linux, Docker Engine 26 or newer with the Compose plugin, cgroup v2, `git`, `curl`, `jq`, `bash`, `flock`.
+  Your user must use Docker without sudo. Rootless Docker and Docker Desktop are not supported.
 - systemd is optional: it gives low priority and keeps the PC from sleeping while the runners are up.
 - A fine-grained personal access token: "Administration: read and write" on the repository, or
   "Self-hosted runners: read and write" on the organization.
@@ -22,19 +22,23 @@ cd homerunner
 homerunner up
 ```
 
-One target per install. `~/.local/bin` must be on your PATH. Dashboard: http://127.0.0.1:4780 (this machine only).
+One target per install, and one install per machine: the container names, the Compose project and port 4780
+are shared by everything on this PC's Docker. `~/.local/bin` must be on your PATH. Dashboard:
+http://127.0.0.1:4780 (this machine only).
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `homerunner up` | Start the runners and the dashboard |
+| `homerunner up` | Pull the runner image, then start the runners and the dashboard |
 | `homerunner down` | Let running jobs finish, then stop; releases the sleep block |
 | `homerunner down --force` | Wait about 90 seconds, then stop running jobs |
 | `homerunner status` | Show the runners and their jobs |
 | `homerunner logs` | Follow the manager's log |
 | `homerunner update` | Pull the latest version and restart |
 | `homerunner uninstall` | Stop, then ask before removing the low-priority group and the configuration; keeps the Docker images and this folder |
+
+Old runner images are kept after the runner image is updated; `docker image prune` frees them.
 
 ## In a workflow
 

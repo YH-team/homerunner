@@ -1,11 +1,16 @@
 import http.client
+import io
 import json
 import os
+import re
 import socket
+import sys
 import threading
 import unittest
+from contextlib import redirect_stdout
 from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
+from unittest import mock
 
 import server
 import state
@@ -56,6 +61,14 @@ class ParseLogTest(unittest.TestCase):
         # lib/workers.sh reads the same line the same way (tests/test_commands.sh).
         parsed = state.parse_log([LISTENING, "2026-12-10 10:01:00Z: Running job: Lint completed with result: ok"])
         self.assertEqual((parsed["phase"], parsed["job"], parsed["result"]), ("busy", "Lint completed with result: ok", None))
+
+    def test_job_name_is_cut_at_120_characters(self):
+        # The job controls its name; lib/workers.sh cuts it at 120 too.
+        parsed = state.parse_log(["2026-12-10 10:01:00Z: Running job: " + "x" * 500])
+        self.assertEqual(parsed["job"], "x" * 120)
+        completed = state.parse_log(["2026-12-10 10:01:00Z: Running job: " + "x" * 500,
+                                     "2026-12-10 10:08:00Z: Job " + "x" * 500 + " completed with result: Failed"])
+        self.assertEqual((completed["job"], completed["result"]), ("x" * 120, "Failed"))
 
 
 class StatsTest(unittest.TestCase):
@@ -245,6 +258,18 @@ class PollerTest(unittest.TestCase):
         running = FakeDocker(manager_log="Slots: 0 (0 CPUs, 0 GiB each, X64).\nSlots: 2 (4 CPUs, 7 GiB each, X64).\n")
         self.assertFalse(self.poll(running).current()["draining"])
 
+    def test_draining_reads_the_line_the_manager_really_prints(self):
+        sys.path.insert(0, os.path.join(server.HERE, "..", "manager"))
+        try:
+            import manager
+        finally:
+            sys.path.pop(0)
+        for slots, draining in (("0", True), ("1", False)):
+            with mock.patch.dict(os.environ, {"HOMERUNNER_SLOTS": slots}, clear=True), \
+                    redirect_stdout(io.StringIO()) as out:
+                manager.build_slots(("acme", "web"))
+            self.assertIs(state.is_draining(state.slots_line(out.getvalue().splitlines())), draining, out.getvalue())
+
     def test_draining_is_remembered_after_the_slots_line_leaves_the_log_tail(self):
         docker = FakeDocker(manager_log="Slots: 0 (0 CPUs, 0 GiB each, X64).\n")
         poller = self.poll(docker)
@@ -406,9 +431,33 @@ class PageTest(unittest.TestCase):
         for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
             self.assertNotIn(sink, self.PAGE)
 
-    def test_a_script_in_the_target_stays_text_in_the_json(self):
-        poller = server.Poller(FakeDocker(), {"HOMERUNNER_TARGET": "<script>alert(1)</script>"})
-        self.assertEqual(json.loads(json.dumps(poller.current()))["target"], "<script>alert(1)</script>")
+    def test_the_target_is_shown_as_typed_under_the_title(self):
+        # Inside the eyebrow it was set in capitals and squeezed the header on a narrow screen.
+        self.assertIn('<span class="eyebrow">Local runners</span>', self.PAGE)
+        header = self.PAGE[self.PAGE.index("<header>"):self.PAGE.index("</header>")]
+        target = re.search(r'<[^>]*id="target"[^>]*>', header).group(0)
+        self.assertNotIn("eyebrow", target)
+        self.assertLess(header.index("<h1>homerunner</h1>"), header.index(target))
+
+    def test_a_script_in_the_target_is_served_as_json_not_html(self):
+        script = "<script>alert(1)</script>"
+        poller = server.Poller(FakeDocker(), {"HOMERUNNER_TARGET": script})
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        httpd = ThreadingHTTPServer(("127.0.0.1", port), server.make_handler(poller.current, b"", port))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        self.addCleanup(connection.close)
+        connection.request("GET", "/api/state")
+        response = connection.getresponse()
+        body = response.read()
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.getheader("Content-Type"), "application/json")
+        self.assertEqual(response.getheader("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(json.loads(body)["target"], script)
 
 
 class HttpTest(unittest.TestCase):

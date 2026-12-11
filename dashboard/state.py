@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 LIST_FIELDS = ("Id", "Names", "State", "Status", "Created")
 
 _STAMP = r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})Z: "
+# The job controls its name: it is cut here, as lib/workers.sh cuts it.
+JOB_NAME_MAX = 120
 _LISTENING = re.compile(_STAMP + r"Listening for Jobs$")
 _RUNNING = re.compile(_STAMP + r"Running job: (.+)$")
 _COMPLETED = re.compile(_STAMP + r"Job (.+) completed with result: (\S+)$")
@@ -38,7 +40,8 @@ def parse_log(lines: list[str]) -> dict:
         if _LISTENING.match(line):
             parsed = {"phase": "idle", "job": None, "started": None, "result": None}
         elif match := _RUNNING.match(line):
-            parsed = {"phase": "busy", "job": match.group(2), "started": _stamp(match.group(1)), "result": None}
+            parsed = {"phase": "busy", "job": match.group(2)[:JOB_NAME_MAX], "started": _stamp(match.group(1)),
+                      "result": None}
         elif match := _COMPLETED.match(line):
             if parsed["phase"] == "busy":
                 parsed["result"] = match.group(3)

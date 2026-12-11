@@ -15,9 +15,12 @@ NO_PRIORITY_NOTE="Runners keep their own hard limits, without low priority."
 
 # 1. Prerequisites
 [[ "$(uname -s)" == Linux ]] || fail "This runs on Linux only."
+host_has_cgroup_v2 \
+  || fail "homerunner needs cgroup v2 to cap the runners, and this PC does not use it. Switch to cgroup v2 (the default on current Linux distributions), then run ./install again."
 command -v docker > /dev/null || fail "Install Docker first."
 require_docker
 docker compose version > /dev/null 2>&1 || fail "Install the Docker Compose plugin first."
+docker_api_ok || fail "homerunner needs Docker Engine 26 or newer (Docker API 1.45). Update Docker, then run ./install again."
 command -v git > /dev/null || fail "Install git first."
 command -v curl > /dev/null || fail "Install curl first."
 command -v jq > /dev/null || fail "Install jq first."

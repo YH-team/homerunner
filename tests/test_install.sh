@@ -412,6 +412,31 @@ install "$REPOSITORY"
 assert_eq "no compose: status" 1 "$STATUS"
 assert_line "no compose: message" "$ERR" "Install the Docker Compose plugin first."
 
+# cgroup v2 is needed for the caps: without it install stops before any question
+new_sandbox
+HOMERUNNER_CGROUP_CONTROLLERS="$SANDBOX/no-such-file" install "$REPOSITORY"
+assert_eq "cgroup v1: status" 1 "$STATUS"
+assert_eq "cgroup v1: message" "homerunner needs cgroup v2 to cap the runners, and this PC does not use it. Switch to cgroup v2 (the default on current Linux distributions), then run ./install again." "$ERR"
+assert_eq "cgroup v1: nothing asked" "" "$OUT"
+assert_not_contains "cgroup v1: GitHub not asked" "$(log)" "curl "
+
+# Docker Engine 26 or newer (API 1.45, which the manager uses): an older or unreadable one stops install
+for api in 1.44 1.9 "" "not a version"; do
+  new_sandbox
+  printf '%s\n' "$api" > "$STUB_DIR/docker.$API_VERSION.out"
+  install "$REPOSITORY"
+  assert_eq "Docker API [$api]: status" 1 "$STATUS"
+  assert_eq "Docker API [$api]: message" "homerunner needs Docker Engine 26 or newer (Docker API 1.45). Update Docker, then run ./install again." "$ERR"
+  assert_not_contains "Docker API [$api]: GitHub not asked" "$(log)" "curl "
+done
+assert_contains "Docker API: asked the server" "$(log)" "docker version --format $API_VERSION"
+for api in 1.45 1.100 2.0; do
+  new_sandbox
+  printf '%s\n' "$api" > "$STUB_DIR/docker.$API_VERSION.out"
+  install "$REPOSITORY"
+  assert_eq "Docker API $api: accepted" 0 "$STATUS"
+done
+
 # Input ends: no loop, a message
 new_sandbox
 install ""

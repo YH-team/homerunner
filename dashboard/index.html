@@ -86,6 +86,7 @@ h1, h2 { font-family: var(--font-display); letter-spacing: -0.02em; margin: 0; }
 main { max-width: 1400px; margin: 0 auto; padding: 2rem 1.25rem 3rem; }
 header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 1rem; margin-bottom: 1.5rem; }
 h1 { font-size: var(--text-title); line-height: var(--text-title--line-height); margin-top: 0.5rem; }
+.target { font-size: var(--text-label); line-height: var(--text-label--line-height); color: var(--muted-foreground); overflow-wrap: anywhere; }
 .summary { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; align-items: center; font-size: var(--text-label); color: var(--muted-foreground); }
 .status { display: inline-flex; gap: 0.4rem; align-items: center; font-weight: 500; }
 .status .icon { font-size: 0.85em; }
@@ -142,8 +143,9 @@ footer { margin-top: 1.5rem; font-size: var(--text-label); color: var(--muted-fo
 <main>
   <header>
     <div>
-      <span class="eyebrow">Local runners <span id="target"></span></span>
+      <span class="eyebrow">Local runners</span>
       <h1>homerunner</h1>
+      <div class="target" id="target"></div>
     </div>
     <div class="summary" id="summary"></div>
   </header>

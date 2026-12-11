@@ -100,6 +100,9 @@ cmd_up() {
   state="$(manager_state)"
   if [[ "$state" == running && ! -e "$DRAIN_MARK" ]]; then
     ensure_inhibitor
+    # The dashboard may have stopped on its own; this starts it again (and leaves the manager as it is).
+    compose up -d --no-deps dashboard \
+      || echo "The dashboard could not start. Run homerunner down, then homerunner up." >&2
     say "Already up."
     return 0
   fi
@@ -249,7 +252,8 @@ cmd_logs() {
 }
 
 cmd_update() {
-  local state list name wstate job
+  local state list name wstate job pulled=1
+  local not_restarted="Updated, but the runners could not restart. Run homerunner down, then homerunner up."
   require_docker
   load_config
   lock_commands
@@ -262,28 +266,53 @@ cmd_update() {
   git -C "$HOMERUNNER_REPO_DIR" rev-parse --verify --quiet '@{upstream}' > /dev/null \
     || fail "This checkout ($HOMERUNNER_REPO_DIR) has no upstream branch to pull from. Set one with git branch --set-upstream-to, then run homerunner update again."
   git -C "$HOMERUNNER_REPO_DIR" pull --ff-only || fail "Could not update $HOMERUNNER_REPO_DIR; git says why above."
-  pull_runner_image
+  # The new code is on disk now, so a failed image pull (said, and update ends with status 1) does not stop the
+  # restart: the new manager uses the runner image already on this PC.
+  (pull_runner_image) || pulled=0
   # Runners that were up restart on the new manager and image, recreated so a changed compose.yml applies too;
   # workers keep their jobs (the new manager adopts them). A drain goes on as it is, and a manager left from a
-  # reboot waits for up or down.
+  # reboot waits for up or down. A new manager that cannot start (a setting it refuses) stops within seconds.
   if [[ "$state" == running && ! -e "$DRAIN_MARK" ]]; then
-    compose up -d --force-recreate manager dashboard \
-      || fail "Updated, but the runners could not restart. Run homerunner down, then homerunner up."
+    compose up -d --force-recreate manager dashboard || fail "$not_restarted"
+    sleep "${HOMERUNNER_UPDATE_WATCH_SECONDS:-5}"
+    state="$(manager_state)"
+    if [[ "$state" != running ]]; then
+      report_manager_stopped
+      fail "$not_restarted"
+    fi
     say "Updated. The runners restarted to use it."
   else
     say "Updated."
   fi
+  if ((pulled == 0)); then exit 1; fi
 }
 
 cmd_uninstall() {
-  cmd_down
+  local state=absent dashboard="" list=""
+  # Without a configuration there is nothing to drain with (compose reads it), so down runs unless nothing is
+  # there at all (as down's "Already down"); then the rest still goes. With something running, down says to install.
+  if [[ ! -e "$HOMERUNNER_CONFIG_FILE" ]]; then
+    require_docker
+    state="$(manager_state)"
+    dashboard="$(service_state dashboard)"
+    list="$(workers)"
+  fi
+  if [[ -e "$HOMERUNNER_CONFIG_FILE" || "$state" != absent || -n "$dashboard" || -n "$list" ]]; then
+    cmd_down
+  else
+    lock_commands
+    rm -f "$DRAIN_MARK"
+    stop_inhibitor || true
+    say "Already down."
+  fi
   if [[ "$(readlink "$HOMERUNNER_LINK" 2> /dev/null || true)" == "$HOMERUNNER_REPO_DIR/bin/homerunner" ]]; then
     rm -f "$HOMERUNNER_LINK"
   fi
   if [[ -f "$SLICE_FILE" ]] && confirm "Remove the low-priority group ($SLICE_FILE, needs sudo)? (y/n)" n; then
     sudo rm -f "$SLICE_FILE" && sudo systemctl daemon-reload
   fi
-  if confirm "Remove the configuration, which holds the GitHub token ($HOMERUNNER_CONFIG_DIR)? (y/n)" n; then
+  if [[ -e "$HOMERUNNER_CONFIG_DIR" ]] \
+    && confirm "Remove the configuration, which holds the GitHub token ($HOMERUNNER_CONFIG_DIR)? (y/n)" n; then
     rm -rf "$HOMERUNNER_CONFIG_DIR"
   fi
   rm -f "$HOMERUNNER_DATA_DIR/lock"

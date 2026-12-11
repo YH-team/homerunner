@@ -365,6 +365,20 @@ class RemoveTests(unittest.TestCase):
             self.refused([self.runner(labels=changed)],
                          "Runner ownership/configuration conflict: unexpected labels; registration retained.")
 
+    def test_labels_are_compared_without_case(self):
+        # GitHub's labels ignore case: it may return an existing label's casing for the one configured.
+        self.slot = make_slot(labels=["self-hosted", "Linux", ARCH, "gpu"])
+        returned = [{"id": n, "name": label, "type": "custom"}
+                    for n, label in enumerate(["self-hosted", "linux", ARCH.lower(), "GPU"])]
+        result, api = self.remove([self.runner(labels=returned)], idle_only=True)
+        self.assertIs(result, True)
+        self.assertEqual(api.deletes(), [BASE + "/runners/7"])
+
+    def test_a_label_without_a_name_is_unexpected(self):
+        labels = self.runner()["labels"][:-1] + [{"id": 9}]
+        self.refused([self.runner(labels=labels)],
+                     "Runner ownership/configuration conflict: unexpected labels; registration retained.")
+
     def test_a_runner_that_is_not_ephemeral_is_refused(self):
         self.refused([self.runner(ephemeral=False)],
                      "Runner ownership/configuration conflict: invalid ephemeral metadata; registration retained.")
@@ -640,6 +654,18 @@ class MainTests(unittest.TestCase):
         self.assertTrue(out.endswith("Manager stopped; active one-job workers finish, then exit. "
                                      "Restart adopts/cleans them.\n"))
 
+    def test_a_bad_image_name_does_not_block_a_drain(self):
+        docker, _, _, out = self.run_main({"HOMERUNNER_TOKEN": "tok", "HOMERUNNER_TARGET": "acme/web",
+                                           "HOMERUNNER_SLOTS": "0", "HOMERUNNER_IMAGE": "a b"})
+        self.assertEqual(docker.image_calls(), [])
+        self.assertIn("Manager stopped;", out)
+
+    def test_a_bad_image_name_stops_a_manager_with_slots(self):
+        with self.assertRaises(Failure) as caught:
+            self.run_main({"HOMERUNNER_TOKEN": "tok", "HOMERUNNER_TARGET": "acme/web",
+                           "HOMERUNNER_SLOTS": "1", "HOMERUNNER_IMAGE": "a b"})
+        self.assertEqual(str(caught.exception), "Set HOMERUNNER_IMAGE to an image name.")
+
     def test_with_a_slot_the_due_refresh_pulls_again(self):
         docker, _, _, _ = self.run_main({"HOMERUNNER_TOKEN": "tok", "HOMERUNNER_TARGET": "acme/web",
                                          "HOMERUNNER_SLOTS": "1"})
@@ -665,15 +691,18 @@ class ImageReference(unittest.TestCase):
             self.assertEqual(str(caught.exception), "Set HOMERUNNER_IMAGE to an image name.")
 
 
+PULL_REASON = "Docker request failed (HTTP 404); no replacement launched."
+
+
 class ImageDocker:
-    def __init__(self, pull_fails=False, lookup_fails=False):
-        self.pull_fails, self.lookup_fails, self.calls = pull_fails, lookup_fails, []
+    def __init__(self, pull_fails=False, lookup_fails=False, pull_reason=PULL_REASON):
+        self.pull_fails, self.lookup_fails, self.pull_reason, self.calls = pull_fails, lookup_fails, pull_reason, []
 
     def request(self, method, path, data=None, missing=False, stream=False):
         self.calls.append((method, path))
         if method == "POST":
             if self.pull_fails:
-                raise Failure("Docker request failed (HTTP 404); no replacement launched.")
+                raise Failure(self.pull_reason)
             return None
         if self.lookup_fails:
             raise Failure("Docker request failed (HTTP 404); no replacement launched.")
@@ -710,6 +739,27 @@ class ResolveImage(unittest.TestCase):
             resolve_image(docker, IMAGE, True, fallback=False)
         self.assertEqual(str(caught.exception), "Worker image pull failed.")
         self.assertEqual(docker.calls, [PULL])  # a failed refresh never falls back on the local copy
+
+    def test_a_failed_pull_says_why_first(self):
+        # The reason (a fixed text) on its own line, then the line the shell matches exactly, as the last.
+        for fallback in (True, False):
+            docker = ImageDocker(pull_fails=True, lookup_fails=True)
+            with redirect_stdout(io.StringIO()) as out, self.assertRaises(Failure) as caught:
+                resolve_image(docker, IMAGE, True, fallback=fallback)
+            self.assertEqual(out.getvalue(), PULL_REASON + "\n", fallback)
+            self.assertEqual(str(caught.exception), "Worker image pull failed.", fallback)
+
+    def test_a_failed_pull_with_a_local_copy_says_why_first(self):
+        docker = ImageDocker(pull_fails=True)
+        with redirect_stdout(io.StringIO()) as out:
+            resolve_image(docker, IMAGE, True)
+        self.assertEqual(out.getvalue(), PULL_REASON + "\nWorker image pull failed; using the local copy.\n")
+
+    def test_a_pull_error_from_the_registry_is_not_said_twice(self):
+        docker = ImageDocker(pull_fails=True, lookup_fails=True, pull_reason="Worker image pull failed.")
+        with redirect_stdout(io.StringIO()) as out, self.assertRaises(Failure):
+            resolve_image(docker, IMAGE, True)
+        self.assertEqual(out.getvalue(), "")
 
     def test_lookup_only(self):
         docker = ImageDocker()

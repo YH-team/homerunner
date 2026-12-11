@@ -167,6 +167,15 @@ save_config() {
 }
 
 host_cpus() { printf '%s\n' "${HOMERUNNER_HOST_CPUS:-$(nproc)}"; }
+# host_has_cgroup_v2: whether this PC uses cgroup v2 (the unified hierarchy), which the runners' caps need.
+host_has_cgroup_v2() { [[ -f "${HOMERUNNER_CGROUP_CONTROLLERS:-/sys/fs/cgroup/cgroup.controllers}" ]]; }
+# docker_api_ok: whether the Docker server speaks API 1.45 (Docker Engine 26) or newer, which the manager uses.
+docker_api_ok() {
+  local api
+  api="$(docker version --format '{{.Server.APIVersion}}' 2> /dev/null)" || return 1
+  [[ "$api" =~ ^([0-9]+)\.([0-9]+)$ ]] || return 1
+  ((10#${BASH_REMATCH[1]} > 1 || (10#${BASH_REMATCH[1]} == 1 && 10#${BASH_REMATCH[2]} >= 45)))
+}
 host_memory_gib() {
   printf '%s\n' "${HOMERUNNER_HOST_MEMORY_GIB:-$(awk '/^MemTotal:/ { print int($2 / 1048576) }' /proc/meminfo)}"
 }

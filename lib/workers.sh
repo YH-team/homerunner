@@ -38,13 +38,19 @@ manager_state() {
 
 # worker_job <name>: the job a running worker holds, or nothing. The runner's last "<time>Z: Running job: <name>"
 # line in the log tail holds it unless a later "<time>Z: Job <name> completed with result: <word>" line closed it;
-# dashboard/state.py reads the same two lines the same way.
+# dashboard/state.py reads the same two lines the same way. The job controls its name and can write its own log,
+# so only printable ASCII is kept (no escape sequence reaches the terminal), cut at 120 characters as the
+# dashboard cuts it; a name with nothing printable is "(unnamed job)".
 worker_job() {
-  docker logs --tail 200 "$1" 2>&1 | awk '
+  docker logs --tail 200 "$1" 2>&1 | LC_ALL=C awk '
     BEGIN { stamp = "^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z: " }
     $0 ~ stamp "Running job: " { job = $0; sub(stamp "Running job: ", "", job) }
     $0 ~ stamp "Job .+ completed with result: [^[:space:]]+$" { job = "" }
-    END { if (job != "") print job }'
+    END {
+      if (job == "") exit
+      gsub(/[^[:print:]]/, "", job)
+      print (job == "" ? "(unnamed job)" : substr(job, 1, 120))
+    }'
 }
 
 # describe_workers: reads workers' output; prints "<name> TAB <state> TAB <job>" per worker (job empty when none).
@@ -101,7 +107,7 @@ report_manager_stopped() {
 # running while workers remain: nothing would ever remove them. Stops the script when GitHub refuses the
 # manager's token: no worker can go until it changes; the drain stays marked.
 wait_drained() {
-  local deadline=$((SECONDS + $1)) poll="${HOMERUNNER_POLL_SECONDS:-5}" list state waiting shown="" said="" last
+  local deadline=$((SECONDS + $1)) poll="${HOMERUNNER_POLL_SECONDS:-5}" list state waiting shown="" said="" last advised=""
   while true; do
     list="$(workers)" || exit 1
     if [[ -z "$list" ]]; then return 0; fi
@@ -119,6 +125,11 @@ wait_drained() {
     if [[ -n "$last" && "$last" != "$said" ]]; then
       say "The manager says: $last"
       said="$last"
+      # The manager keeps a runner or network it no longer recognises as its own: the settings were edited while up.
+      if [[ "$last" == *conflict* && -z "$advised" ]]; then
+        say "The settings changed while the runners were up: put the old HOMERUNNER_TARGET and HOMERUNNER_LABELS back in $HOMERUNNER_CONFIG_FILE, then run homerunner down."
+        advised=1
+      fi
     fi
     if token_refused "$last"; then fail "GitHub refused the token. Run ./install again, then homerunner down."; fi
     if (($1 > 0 && SECONDS >= deadline)); then return 1; fi

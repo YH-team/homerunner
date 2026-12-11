@@ -9,7 +9,7 @@ IMAGE=ghcr.io/actions/actions-runner:latest
 CMD="$REPO/bin/homerunner"
 # Short waits, so the suite stays fast.
 export HOMERUNNER_POLL_SECONDS=0.05 HOMERUNNER_UP_WATCH_SECONDS=0 HOMERUNNER_UP_FIRST_RUNNER_SECONDS=0 \
-  HOMERUNNER_FORCE_IDLE_SECONDS=1 HOMERUNNER_FORCE_STOP_SECONDS=1
+  HOMERUNNER_FORCE_IDLE_SECONDS=1 HOMERUNNER_FORCE_STOP_SECONDS=1 HOMERUNNER_UPDATE_WATCH_SECONDS=0
 
 log() { cat "$STUB_LOG"; }
 # make_config [NAME=value...]: the configuration install writes, with these settings changed.
@@ -85,17 +85,28 @@ try "$CMD" up
 assert_eq "up, one runner: output" "Up: 1 runner. Dashboard: http://127.0.0.1:4780" "$(tail -n 1 <<< "$OUT")"
 
 # The second run finds the manager running
+: > "$STUB_LOG"
 try "$CMD" up
 assert_eq "up twice: status" 0 "$STATUS"
 assert_eq "up twice: output" "Already up." "$OUT"
-assert_eq "up twice: one compose up" 1 "$(lines 'up -d manager dashboard')"
-assert_eq "up twice: the inhibitor is made sure of" 2 "$(lines 'systemd-run --user')"
+assert_eq "up twice: no second start" 0 "$(lines 'up -d manager dashboard')"
+assert_eq "up twice: the inhibitor is made sure of" 1 "$(lines 'systemd-run --user')"
+assert_eq "up twice: the dashboard is made sure of, alone" 1 "$(lines 'up -d --no-deps dashboard$')"
+assert_not_contains "up twice: no pull" "$(log)" "docker pull"
+
+# The dashboard cannot start again: said, and the runners are still up
+printf '1\n' > "$STUB_DIR/docker.up.status"
+try "$CMD" up
+assert_eq "up twice, dashboard will not start: status" 0 "$STATUS"
+assert_eq "up twice, dashboard will not start: output" "Already up." "$OUT"
+assert_eq "up twice, dashboard will not start: says so" "The dashboard could not start. Run homerunner down, then homerunner up." "$ERR"
+rm "$STUB_DIR/docker.up.status"
 
 # A drain left by Ctrl-C in down is not "up"
 mkdir -p "$HOMERUNNER_DATA_DIR"
 : > "$HOMERUNNER_DATA_DIR/draining"
 try "$CMD" up
-assert_eq "up after a stopped down: starts again" 2 "$(lines 'up -d manager dashboard')"
+assert_eq "up after a stopped down: starts again" 1 "$(lines 'up -d manager dashboard')"
 assert_eq "up after a stopped down: drain mark removed" no "$(mark)"
 
 # The runner image has moved and the pull is slow: up waits for it with no deadline, so it never eats the wait for the
@@ -504,6 +515,27 @@ try "$CMD" status
 assert_line "status, job named with the completion words" "$OUT" "  homerunner-1 running: Lint completed with result: ok"
 assert_line "status, job named with the start words" "$OUT" "  homerunner-2 running: a: Running job: b"
 
+# A job controls its name (and can write its own log): only printable characters reach the terminal, at most 120
+LONG_JOB="$(printf 'x%.0s' {1..500})"
+new_sandbox
+out "$MANAGER" running
+out "$WORKERS" $'homerunner-1 running\nhomerunner-2 running\nhomerunner-3 running'
+printf '2026-12-10 10:00:00Z: Running job: evil\e[2J\e]0;owned\a\tname\r\n' > "$STUB_DIR/docker.homerunner-1.out"
+out homerunner-2 "2026-12-10 10:00:00Z: Running job: $LONG_JOB"
+printf '2026-12-10 10:00:00Z: Running job: \e\a\r\n' > "$STUB_DIR/docker.homerunner-3.out"
+try "$CMD" status
+assert_line "status, job name with escape sequences: printable characters only" "$OUT" "  homerunner-1 running: evil[2J]0;ownedname"
+assert_not_contains "status, job name with escape sequences: no escape character" "$OUT" $'\e'
+assert_not_contains "status, job name with escape sequences: no bell" "$OUT" $'\a'
+assert_line "status, a 500-character job name: cut at 120" "$OUT" "  homerunner-2 running: ${LONG_JOB:0:120}"
+assert_line "status, a job name with nothing printable: still a job" "$OUT" "  homerunner-3 running: (unnamed job)"
+sandbox
+out "$MANAGER" running
+steps "$WORKERS" "homerunner-1 running" ""
+printf '2026-12-10 10:00:00Z: Running job: evil\e[2J name\n' > "$STUB_DIR/docker.homerunner-1.out"
+try "$CMD" down
+assert_line "down, job name with an escape sequence: printable characters only" "$OUT" "Waiting for homerunner-1: evil[2J name"
+
 # The dashboard's numbers, when it answers (dashboard/server.py's /api/state); it names homerunner-<n> runner-<n>
 DASHBOARD_STATE='{"manager": "healthy", "manager_up_seconds": 600, "stale": false, "draining": false,
  "limits": {"cpus": 4, "memory_bytes": 7516192768},
@@ -592,7 +624,21 @@ assert_eq "update: pull, then the image, then the restart" yes \
 assert_eq "update: no other repository fetched, every git call is on this checkout" "" \
   "$(grep '^git ' "$STUB_LOG" | grep -v "^git -C $REPO ")"
 assert_line "update: says so" "$OUT" "Updated. The runners restarted to use it."
+assert_eq "update: the manager is looked at again after the restart" yes \
+  "$( ((restart_at < $(line_of 'service=manager --format'))) && echo yes || echo no)"
 safe "update"
+
+# The new manager stops at once (a bad setting, say): update says so instead of "restarted"
+sandbox
+steps "$MANAGER" running exited
+out "$WORKERS" ""
+out --no-log-prefix "Set HOMERUNNER_TARGET to an organization, or owner/repository."
+try "$CMD" update
+assert_eq "update, new manager stops: status" 1 "$STATUS"
+assert_not_contains "update, new manager stops: no false claim" "$OUT" "restarted"
+assert_eq "update, new manager stops: says why" "The manager stopped:
+Set HOMERUNNER_TARGET to an organization, or owner/repository.
+Updated, but the runners could not restart. Run homerunner down, then homerunner up." "$ERR"
 
 sandbox
 try "$CMD" update
@@ -639,14 +685,23 @@ assert_line "update, git pull fails: message" "$ERR" "Could not update $REPO; gi
 assert_not_contains "update, git pull fails: no image pull" "$(log)" "docker pull"
 assert_not_contains "update, git pull fails: nothing restarted" "$(log)" " up -d"
 
-# The image cannot be pulled: named, and the runners keep running as they are
+# The image cannot be pulled: named, and the runners still restart, since the new code is on disk (the manager uses
+# the image already on this PC)
 sandbox
 out "$MANAGER" running
 printf '1\n' > "$STUB_DIR/docker.pull.status"
 try "$CMD" update
 assert_eq "update, image pull fails: status" 1 "$STATUS"
-assert_contains "update, image pull fails: names the image" "$ERR" "Could not pull the runner image $IMAGE."
-assert_not_contains "update, image pull fails: nothing restarted" "$(log)" " up -d"
+assert_eq "update, image pull fails: names the image" "Could not pull the runner image $IMAGE. Check the network and the name (HOMERUNNER_IMAGE in $HOMERUNNER_CONFIG_FILE), then try again." "$ERR"
+assert_contains "update, image pull fails: restarted on the new code" "$(log)" "up -d --force-recreate manager dashboard"
+assert_eq "update, image pull fails: output" "Pulling the runner image $IMAGE. This can take a few minutes.
+Updated. The runners restarted to use it." "$OUT"
+sandbox
+printf '1\n' > "$STUB_DIR/docker.pull.status"
+try "$CMD" update
+assert_eq "update down, image pull fails: status" 1 "$STATUS"
+assert_line "update down, image pull fails: the code is updated" "$OUT" "Updated."
+assert_not_contains "update down, image pull fails: nothing restarted" "$(log)" " up -d"
 
 # The restart fails
 sandbox
@@ -686,6 +741,42 @@ try bash -c '"$1" uninstall < "$2"' _ "$CMD" "$SANDBOX/answers"
 assert_eq "uninstall no: status" 0 "$STATUS"
 assert_not_contains "uninstall no: slice kept" "$(log)" "sudo"
 assert_eq "uninstall no: config kept" yes "$([[ -f "$HOMERUNNER_CONFIG_FILE" ]] && echo yes || echo no)"
+
+# The configuration was deleted first, and nothing is running: no drain (it would need the configuration), and the
+# rest still goes
+new_sandbox
+mkdir -p "$HOME/.local/bin"
+ln -s "$REPO/bin/homerunner" "$HOME/.local/bin/homerunner"
+export HOMERUNNER_SLICE_FILE="$SANDBOX/homerunner.slice"
+: > "$HOMERUNNER_SLICE_FILE"
+printf 'y\n' > "$SANDBOX/answers"
+try bash -c '"$1" uninstall < "$2"' _ "$CMD" "$SANDBOX/answers"
+assert_eq "uninstall without configuration: status" 0 "$STATUS"
+assert_not_contains "uninstall without configuration: no install advice" "$ERR" "Run ./install first."
+assert_eq "uninstall without configuration: link gone" no "$([[ -L "$HOME/.local/bin/homerunner" ]] && echo yes || echo no)"
+assert_contains "uninstall without configuration: asked about the slice" "$ERR" "Remove the low-priority group"
+assert_contains "uninstall without configuration: slice removed" "$(log)" "sudo rm -f $HOMERUNNER_SLICE_FILE"
+assert_not_contains "uninstall without configuration: no question about a configuration that is not there" "$ERR" "Remove the configuration"
+assert_contains "uninstall without configuration: looked for workers" "$(log)" "docker ps -a --filter $POOL"
+assert_not_contains "uninstall without configuration: no compose" "$(log)" "docker compose"
+assert_contains "uninstall without configuration: done" "$(tail -n 1 <<< "$OUT")" "Uninstalled."
+safe "uninstall without configuration"
+
+# Without the configuration but with something still running, it cannot drain: it says so and removes nothing
+for what in manager worker dashboard; do
+  new_sandbox
+  mkdir -p "$HOME/.local/bin"
+  ln -s "$REPO/bin/homerunner" "$HOME/.local/bin/homerunner"
+  case "$what" in
+    manager) out "$MANAGER" running ;;
+    worker) out "$WORKERS" "homerunner-1 running" ;;
+    dashboard) out "$DASHBOARD" running ;;
+  esac
+  try bash -c '"$1" uninstall < /dev/null' _ "$CMD"
+  assert_eq "uninstall without configuration, $what running: status" 1 "$STATUS"
+  assert_eq "uninstall without configuration, $what running: message" "Run ./install first." "$ERR"
+  assert_eq "uninstall without configuration, $what running: link kept" yes "$([[ -L "$HOME/.local/bin/homerunner" ]] && echo yes || echo no)"
+done
 
 # No slice file (new_sandbox points HOMERUNNER_SLICE_FILE at a path that never exists, never at this machine's own)
 sandbox
@@ -751,6 +842,23 @@ assert_eq "down, manager's line: status" 0 "$STATUS"
 assert_eq "down, manager's line: each once" "The manager says: Slots: 0 (0 CPUs, 0 GiB each, X64).
 The manager says: homerunner-1: removed its worker; HOMERUNNER_SLOTS no longer includes this slot." \
   "$(grep '^The manager says: ' <<< "$OUT")"
+assert_not_contains "down, manager's line: no settings advice" "$OUT$ERR" "The settings changed"
+
+# The settings were edited while the runners were up: the manager refuses the runners it no longer recognises, and
+# down says how to get out (once, however many conflicts the manager reports)
+sandbox
+SETTINGS_ADVICE="The settings changed while the runners were up: put the old HOMERUNNER_TARGET and HOMERUNNER_LABELS back in $HOMERUNNER_CONFIG_FILE, then run homerunner down."
+out "$MANAGER" running
+steps "$WORKERS" "homerunner-1 running" "homerunner-1 running" "homerunner-1 running" "homerunner-1 running" ""
+steps --no-log-prefix "Runner ownership/configuration conflict: unexpected labels; registration retained." \
+  "homerunner-1: ownership conflict; container retained." \
+  "Runner ownership/configuration conflict: unexpected labels; registration retained." \
+  "homerunner-1: removed its worker; HOMERUNNER_SLOTS no longer includes this slot."
+try "$CMD" down
+assert_eq "down, settings changed: status" 0 "$STATUS"
+assert_eq "down, settings changed: advice said once" 1 "$(grep -Fxc -- "$SETTINGS_ADVICE" <<< "$OUT")"
+assert_eq "down, settings changed: after the manager's line" "The manager says: Runner ownership/configuration conflict: unexpected labels; registration retained." \
+  "$(grep -Fx -B1 -- "$SETTINGS_ADVICE" <<< "$OUT" | head -n 1)"
 
 # GitHub refuses the drain manager's token: no worker can go, so down stops and says what cures it
 sandbox
