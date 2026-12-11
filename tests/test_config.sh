@@ -4,7 +4,10 @@
 set -uo pipefail
 . "$(dirname "$0")/helpers.sh"
 
+# A setting a developer exported does not reach the code under test
+export HOMERUNNER_SLOTS=3 HOMERUNNER_TARGET=acme/from-the-shell
 new_sandbox
+assert_eq "new_sandbox: no exported setting kept" "" "${HOMERUNNER_SLOTS-}${HOMERUNNER_TARGET-}"
 
 # normalized <function> <text> <expected status> <expected output>
 normalized() {
@@ -57,12 +60,13 @@ sizing "sizing zero GiB" 1 "Use whole numbers from 1 up." 2 4 0 16 30
 sizing "sizing text runners" 1 "Use whole numbers." x 4 7 16 30
 sizing "sizing negative" 1 "Use whole numbers." 2 -4 7 16 30
 
-# Runner group names the configuration file can hold (Compose reads quotes, backslashes and $ in it; a newline ends a line)
+# Runner group names the configuration file can hold (Compose reads quotes, backslashes and $ in it, cuts an
+# unquoted value at " #"; a newline ends a line)
 for name in Default "My group" ops-2_x.y; do
   lib_run "usable_group_name $(printf %q "$name")"
   assert_eq "group name [$name]: usable" 0 "$STATUS"
 done
-for name in '"Ops' "it's" 'a`b' 'a\b' 'co$t' $'two\nlines'; do
+for name in '"Ops' "it's" 'a`b' 'a\b' 'co$t' 'Team #2' $'two\nlines'; do
   lib_run "usable_group_name $(printf %q "$name")"
   assert_eq "group name [${name//$'\n'/\\n}]: refused" 1 "$STATUS"
 done

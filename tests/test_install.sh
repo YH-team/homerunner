@@ -15,6 +15,8 @@ install() {
   INSTALLS=$((INSTALLS + 1))
   run bash -c 'printf "%b" "$1" | timeout 30 "$2/install"' _ "$1" "$REPO"
   safe "install $INSTALLS"
+  # No temporary file is left behind that could hold the token.
+  assert_eq "install $INSTALLS: TMPDIR left empty" "" "$(files_in "$TMPDIR")"
 }
 config_value() { grep "^$1=" "$HOMERUNNER_CONFIG_FILE" | cut -d= -f2-; }
 saved() { [[ -e "$HOMERUNNER_CONFIG_FILE" ]] && echo yes || echo no; }
@@ -50,7 +52,7 @@ assert_not_contains "repository: no runner group question" "$ERR" "Runner group"
 assert_not_contains "repository: private, no warning" "$OUT" "can run code on this PC"
 assert_eq "repository: visibility read" 1 "$(asked https://api.github.com/repos/acme/web)"
 assert_eq "repository: runners read" 1 "$(asked 'https://api.github.com/repos/acme/web/actions/runners?per_page=1')"
-assert_contains "curl: token on stdin" "$(log)" "curl -sS --connect-timeout 10 --max-time 30 --config - "
+assert_contains "curl: ~/.curlrc ignored, token on stdin" "$(log)" "curl -q -sS --connect-timeout 10 --max-time 30 --config - "
 assert_contains "curl: user agent" "$(log)" " -A homerunner "
 assert_contains "repository: image pulled" "$(log)" "docker pull --quiet $IMAGE"
 assert_line "repository: pull said" "$OUT" "Pulling the runner image $IMAGE. This can take a few minutes."
@@ -135,6 +137,7 @@ for refusal in "repo 401 token was refused" "runners 403 lacks the permission" "
   assert_not_contains "HTTP $code: no pull" "$(log)" "docker pull"
   if [[ "$code" == 403 ]]; then
     assert_contains "HTTP 403, repository: names the permission" "$ERR" "lacks the permission Administration: read and write"
+    assert_contains "HTTP 403, repository: names the other causes" "$ERR" "or its repository access or SSO authorization does not cover the target"
   fi
 done
 new_sandbox
@@ -310,6 +313,13 @@ assert_eq "locked: status" 1 "$STATUS"
 assert_eq "locked: message" "Another homerunner command is running." "$ERR"
 assert_not_contains "locked: GitHub not asked" "$(log)" "curl "
 
+# Without flock there is no lock to take: install says what is missing
+new_sandbox
+PATH="$(path_without flock)" install "$REPOSITORY"
+assert_eq "no flock: status" 1 "$STATUS"
+assert_eq "no flock: message" "Install flock first." "$ERR"
+assert_not_contains "no flock: GitHub not asked" "$(log)" "curl "
+
 # A drain that cannot finish (down said GitHub refused the token): install only replaces the token and the group
 new_sandbox
 echo systemd > "$STUB_DIR/docker.info.out"
@@ -398,8 +408,10 @@ assert_eq "stored token after unreachable: status" 0 "$STATUS"
 assert_line "stored token after unreachable: message" "$OUT" "Could not reach GitHub."
 assert_eq "stored token after unreachable: kept" "$TOKEN" "$(config_value HOMERUNNER_TOKEN)"
 
-# A token exported by the caller is never inherited by a child (safe checks the stubs' environment)
+# A token exported by the caller is never inherited by a child (safe checks the stubs' environment), not even
+# by the first ones, which find the checkout
 new_sandbox
+watch_for_token readlink dirname
 HOMERUNNER_TOKEN=from-the-caller install "$REPOSITORY"
 assert_eq "exported token: status" 0 "$STATUS"
 assert_eq "exported token: the typed one is stored" "$TOKEN" "$(config_value HOMERUNNER_TOKEN)"
@@ -415,12 +427,7 @@ assert_contains "token without newline: accepted" "$OUT" "Runner groups:"
 
 # git missing
 new_sandbox
-mkdir "$SANDBOX/nogit"
-for tool in bash env uname mkdir ln cat grep jq dirname readlink stat awk mktemp rm mv chmod tail head cut tr sort nproc sed date basename timeout seq; do
-  ln -s "$(command -v "$tool")" "$SANDBOX/nogit/$tool"
-done
-for stub in docker curl sudo systemctl systemd-run; do ln -s "$REPO/tests/stubs/$stub" "$SANDBOX/nogit/$stub"; done
-PATH="$SANDBOX/nogit" install "$REPOSITORY"
+PATH="$(path_without git)" install "$REPOSITORY"
 assert_eq "no git: status" 1 "$STATUS"
 assert_contains "no git: message" "$ERR" "Install git first."
 

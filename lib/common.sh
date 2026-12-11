@@ -64,6 +64,7 @@ require_docker() {
 # and the configuration are known good, so a refused command leaves nothing behind; held until the process ends.
 lock_commands() {
   if [[ -n "${LOCK_HELD:-}" ]]; then return 0; fi
+  command -v flock > /dev/null || fail "Install flock first."
   mkdir -p "$HOMERUNNER_DATA_DIR"
   exec 9> "$HOMERUNNER_DATA_DIR/lock"
   flock -n 9 || fail "Another homerunner command is running."
@@ -71,8 +72,8 @@ lock_commands() {
 }
 
 # usable_group_name <name>: whether the configuration file can hold this runner group's name. Compose reads
-# quotes, backslashes and $ in that file itself, and a newline would end the line.
-usable_group_name() { [[ "$1" != *[\"\'\`\\\$]* && "$1" != *$'\n'* ]]; }
+# quotes, backslashes and $ in that file itself, cuts an unquoted value at " #", and a newline would end the line.
+usable_group_name() { [[ "$1" != *[\"\'\`\\\$#]* && "$1" != *$'\n'* ]]; }
 
 # normalize_target <text>: prints owner, or owner/repo, in lower case, from either or from the repository's
 # address on GitHub (https or ssh, with or without .git or a last /). Returns 1 for anything else, so it

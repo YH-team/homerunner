@@ -3,13 +3,14 @@
 # after lib/common.sh.
 
 # github_get <path>: prints the body of GitHub's answer to GET https://api.github.com<path>. The token reaches
-# curl on its stdin (--config -), never on a command line, in an environment or in a file. Returns 0 for 200,
+# curl on its stdin (--config -), never on a command line, in an environment or in a file. -q comes first so
+# curl skips ~/.curlrc, where a "verbose" line would print the token's header. Returns 0 for 200,
 # 2 when GitHub cannot be reached, 3 for 401, 4 for 403, 5 for 404, 1 for any other answer.
 github_get() {
   local token="${HOMERUNNER_TOKEN//\\/\\\\}" answer
   token="${token//\"/\\\"}"
   answer="$(printf 'header = "Authorization: Bearer %s"\n' "$token" \
-    | curl -sS --connect-timeout 10 --max-time 30 --config - -w '\n%{http_code}' \
+    | curl -q -sS --connect-timeout 10 --max-time 30 --config - -w '\n%{http_code}' \
       -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' -A homerunner \
       "https://api.github.com$1")" || return 2
   case "${answer##*$'\n'}" in
@@ -21,7 +22,7 @@ github_get() {
   esac
 }
 
-# github_check <target>: whether the token can manage the target's runners; github_get's return codes.
+# github_check <target>: whether the token can read the target's runners; github_get's return codes.
 # For a repository it then prints public or private (anything but private reads as public); for an
 # organization, nothing.
 github_check() {

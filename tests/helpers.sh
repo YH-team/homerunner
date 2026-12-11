@@ -9,6 +9,9 @@ trap 'rm -rf "${SANDBOXES[@]}"' EXIT
 
 # new_sandbox: a fresh HOME, config, data and stub directories; stubs first on PATH.
 new_sandbox() {
+  # A setting the developer exported never reaches the code under test.
+  unset HOMERUNNER_TARGET HOMERUNNER_TOKEN HOMERUNNER_SLOTS HOMERUNNER_CPUS HOMERUNNER_MEMORY_GIB HOMERUNNER_LABELS \
+    HOMERUNNER_RUNNER_GROUP HOMERUNNER_IMAGE HOMERUNNER_CGROUP_PARENT HOMERUNNER_DASHBOARD_PORT
   unset TMPDIR
   SANDBOX="$(mktemp -d)"
   SANDBOXES+=("$SANDBOX")
@@ -26,6 +29,35 @@ new_sandbox() {
   export PATH="$REPO/tests/stubs:$ORIGINAL_PATH"
 }
 ORIGINAL_PATH="$PATH"
+
+# path_without <command>: a directory to use as the whole PATH, holding the commands the scripts run (the stubs
+# for those tests/stubs answers) except <command>.
+path_without() {
+  local dir="$SANDBOX/without-$1" tool
+  mkdir -p "$dir"
+  for tool in bash env uname mkdir ln cat grep jq dirname readlink stat awk mktemp rm mv chmod tail head cut tr sort \
+    nproc sed date basename timeout seq flock docker curl git sudo systemctl systemd-run; do
+    if [[ "$tool" != "$1" ]]; then ln -s "$(command -v "$tool")" "$dir/$tool"; fi
+  done
+  printf '%s\n' "$dir"
+}
+
+# watch_for_token <command>...: puts in front of PATH a wrapper for each command that notes, as the stubs do,
+# a token in its environment, then runs the real one. Lasts until the next new_sandbox.
+watch_for_token() {
+  local dir="$SANDBOX/watched" tool
+  mkdir -p "$dir"
+  for tool in "$@"; do
+    # shellcheck disable=SC2016 # expands when the wrapper runs
+    printf '#!/bin/sh\nif [ -n "${HOMERUNNER_TOKEN:-}" ]; then echo "%s: token in environment" >> "$STUB_LOG"; fi\nexec %q "$@"\n' \
+      "$tool" "$(command -v "$tool")" > "$dir/$tool"
+    chmod +x "$dir/$tool"
+  done
+  export PATH="$dir:$PATH"
+}
+
+# files_in <directory>: the names in it, hidden ones too. Builtins only, so it works whatever PATH holds.
+files_in() { (shopt -s nullglob dotglob && cd "$1" && printf '%s\n' *); }
 
 # Each docker call is answered by a different fixture, named after an argument only that call has.
 POOL="label=io.github.yh-team.homerunner.pool"

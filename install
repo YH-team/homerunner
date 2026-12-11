@@ -2,14 +2,14 @@
 # One-time setup, safe to run again while the runners are down: checks, target, token, runner group, sizing,
 # low-priority slice, configuration, runner image, link. See README.md.
 set -euo pipefail
+# Whatever the caller exported, no child may inherit a token, not even the first: the variable is a plain shell
+# variable here.
+unset HOMERUNNER_TOKEN
 
 ROOT="$(dirname "$(readlink -f "$0")")"
 . "$ROOT/lib/common.sh"
 . "$ROOT/lib/github.sh"
 . "$ROOT/lib/workers.sh"
-
-# Whatever the caller exported, no child may inherit a token: the variable is a plain shell variable here.
-unset HOMERUNNER_TOKEN
 
 NO_PRIORITY_NOTE="Runners keep their own hard limits, without low priority."
 
@@ -98,7 +98,7 @@ while true; do
   case "$status" in
     2) say "Could not reach GitHub." ;;
     3) fail "The token was refused by GitHub (HTTP 401): it is wrong, expired or revoked. Create one as above, then run ./install again." ;;
-    4) fail "The token lacks the permission $permission on $HOMERUNNER_TARGET (HTTP 403). Give it that permission, then run ./install again." ;;
+    4) fail "The token lacks the permission $permission on $HOMERUNNER_TARGET, or its repository access or SSO authorization does not cover the target (HTTP 403). Fix the token, then run ./install again." ;;
     5) fail "$HOMERUNNER_TARGET was not found or not visible to this token (HTTP 404). Check the name (an organization, or owner/repo), the token's resource owner and its repository access, then run ./install again." ;;
     *) fail "GitHub gave an unexpected answer. Run ./install again later." ;;
   esac
