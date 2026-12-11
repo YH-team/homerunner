@@ -25,6 +25,10 @@ ENTRYPOINT = ["/bin/sh", "-c",
               'grep -qs "^root " /etc/sudoers || printf "root ALL=(ALL:ALL) NOPASSWD:ALL\\n" >> /etc/sudoers 2> /dev/null\n'
               'exec ' + RUNNER_HOME + '/run.sh "$@"',
               "run.sh"]
+# GitHub's image prints the runner's whole debug log to the container log (about 1,500 lines per job). Off, the
+# container log holds only the runner's own lines ("Listening for Jobs", "Running job: ..."), which status,
+# down and the dashboard read from its tail.
+WORKER_ENV = ["RUNNER_ALLOW_RUNASROOT=1", "ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=0"]
 POOL_LABEL = "io.github.yh-team.homerunner.pool"
 NAME_LABEL = "io.github.yh-team.homerunner.runner-name"
 IMAGE_LABEL = "io.github.yh-team.homerunner.runner-image"
@@ -111,7 +115,7 @@ def build_slots(target):
     # Root inside the container: jobs need sudo (for example sudo apt-get install), which no-new-privileges
     # blocks for any other user.
     slots = [Slot(f"homerunner-{index}", POOL_LABEL, owner, "homerunner", labels, "root",
-                  ["RUNNER_ALLOW_RUNASROOT=1"], slot_cpus, memory, 4096, setting)
+                  WORKER_ENV, slot_cpus, memory, 4096, setting)
              for index in range(1, MAX_SLOTS + 1)]
     print(f"Slots: {count} ({slot_cpus if count else 0} CPUs, "
           f"{memory if count else 0} GiB each, {ARCH}).", flush=True)

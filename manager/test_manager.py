@@ -81,7 +81,7 @@ class BuildSlots(unittest.TestCase):
         self.assertEqual(slot.owner_key, POOL_LABEL)
         self.assertEqual(slot.labels, ["self-hosted", "Linux", ARCH, "gpu"])
         self.assertEqual((slot.network, slot.user, slot.env, slot.pids, slot.setting),
-                         ("homerunner", "root", ["RUNNER_ALLOW_RUNASROOT=1"], 4096, "HOMERUNNER_SLOTS"))
+                         ("homerunner", "root", ["RUNNER_ALLOW_RUNASROOT=1", "ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=0"], 4096, "HOMERUNNER_SLOTS"))
         self.assertEqual(retired[0].name, "homerunner-2")
         self.assertIn(f"GiB each, {ARCH}).", out)
 
