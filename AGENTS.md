@@ -12,7 +12,6 @@ Rules for agents working in this repository.
 - Do not read `~/.config/homerunner` or `~/.local/share/homerunner`, and do not run `install` or
   `bin/homerunner` for real. Tests use stubs in `tests/stubs`.
 - Python is standard library only (3.13). Shell must pass shellcheck 0.11.0.
-- Do not commit anything under `docs/superpowers/` or `.superpowers/`; both are git-ignored.
 - `tests/test_names.sh` keeps private names out of every tracked or new file. Do not weaken it.
 
 ## Tests

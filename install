@@ -108,9 +108,9 @@ unset token stored_token
 # 4. Public repositories: a pull request from anyone could run code here
 if ((!draining)); then
   if ((!repository)); then
-    say "Warning: if a runner group of $owner allows public repositories, a pull request from anyone to one of them can run code on this PC, unless approval is required for outside contributors' workflows: https://github.com/organizations/$owner/settings/actions"
+    say "Warning: if a runner group of $owner allows public repositories, a pull request from anyone to one of them can run code on this PC. Set \"Approval for running fork pull request workflows from contributors\" to \"Require approval for all external contributors\" (GitHub's default, first-time contributors only, is not enough); approving a run executes that pull request's code, workflow files included, on this PC: https://github.com/organizations/$owner/settings/actions"
   elif [[ "$visibility" == public ]]; then
-    say "Warning: $HOMERUNNER_TARGET is public. A pull request from anyone can run code on this PC, unless approval is required for outside contributors' workflows: https://github.com/$HOMERUNNER_TARGET/settings/actions"
+    say "Warning: $HOMERUNNER_TARGET is public. A pull request from anyone can run code on this PC. Set \"Approval for running fork pull request workflows from contributors\" to \"Require approval for all external contributors\" (GitHub's default, first-time contributors only, is not enough); approving a run executes that pull request's code, workflow files included, on this PC: https://github.com/$HOMERUNNER_TARGET/settings/actions"
     answer="$(ask "Type yes to use this PC for it anyway" "")"
     [[ "$answer" == yes ]] || fail "Stopped. Nothing was saved."
   fi

@@ -6,6 +6,7 @@ homerunner runs code from your workflows on your own PC. Read this before pointi
 
 - The network, like any program on your PC. Workers share one Docker bridge network, `homerunner`, with
   traffic between containers turned off.
+- Other devices on your network, and services on this PC that listen beyond 127.0.0.1.
 - Its own container, as root. The container is new for each job and removed after it, and is capped in CPUs,
   memory and processes.
 
@@ -14,8 +15,9 @@ homerunner runs code from your workflows on your own PC. Read this before pointi
 - The Docker socket, your files (no host folders are mounted), or privileged mode.
 - The token. Only the manager container holds it. A worker gets a one-time registration for one job.
 
-The manager and the dashboard do hold the Docker socket, which is root-equivalent on this PC. They are
-this tool's own code, run from this checkout; the dashboard listens on 127.0.0.1 only.
+The manager and the dashboard do hold the Docker socket, which is root-equivalent on this PC. They run from
+this checkout in the unpinned `python:3.13-alpine` image, so `homerunner update` runs new code from this
+repository with that access. The dashboard listens on 127.0.0.1 only.
 
 ## What the token can do
 
@@ -26,8 +28,15 @@ with a short expiry.
 
 ## Public repositories
 
-A pull request from anyone can run code on this PC unless you require approval for outside contributors'
-workflows. Turn that on in the repository's (or organization's) Actions settings.
+A pull request from anyone can run code on this PC. In Settings, Actions, General, set "Approval for running
+fork pull request workflows from contributors" to "Require approval for all external contributors". GitHub's
+default (first-time contributors only) is not enough. Approving a run executes that pull request's code,
+workflow files included, on this PC.
+
+## Limits of the protection
+
+- Disk space is not capped; a job can fill it.
+- Root in the container is host root after a container escape: there is no user-namespace remapping.
 
 ## Not promised
 

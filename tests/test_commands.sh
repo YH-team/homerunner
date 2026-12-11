@@ -67,7 +67,7 @@ try "$CMD" up
 assert_eq "up: status" 0 "$STATUS"
 assert_eq "up: output" "Up: 2 runners. Dashboard: http://127.0.0.1:4780" "$OUT"
 assert_contains "up: compose up" "$(log)" "-f $REPO/compose.yml up -d manager dashboard"
-assert_contains "up: inhibitor" "$(log)" "systemd-run --user --quiet --collect --unit=homerunner-inhibit systemd-inhibit --what=sleep:idle --who=homerunner --why=CI runners are up sleep infinity"
+assert_contains "up: inhibitor" "$(log)" "systemd-run --user --quiet --collect --unit=homerunner-inhibit systemd-inhibit --what=sleep --who=homerunner --why=CI runners are up sleep infinity"
 assert_contains "up: configured slots" "$(log)" "docker: HOMERUNNER_SLOTS=2"
 assert_not_contains "up: no drain setting" "$(log)" "docker: HOMERUNNER_SLOTS=0"
 safe "up"
@@ -753,7 +753,7 @@ steps "$MANAGER" "" running
 out "$WORKERS" "homerunner-1 running"
 try "$CMD" up
 assert_eq "up, inhibitor not active: still up" 0 "$STATUS"
-assert_contains "up, inhibitor not active: warns" "$ERR" "Could not block sleep. If this PC sleeps during a job, the job fails."
+assert_contains "up, inhibitor not active: warns" "$ERR" "Could not block sleep. If this PC sleeps while the runners are up, a running job fails."
 assert_contains "up, inhibitor not active: asked" "$(log)" "systemctl --user is-active --quiet homerunner-inhibit"
 assert_contains "up: collects a failed unit" "$(log)" "systemd-run --user --quiet --collect --unit=homerunner-inhibit"
 try "$CMD" up

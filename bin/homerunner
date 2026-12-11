@@ -17,18 +17,18 @@ usage() {
 }
 
 # Starts the unit that holds the sleep inhibitor (systemd-run refuses when it already runs, which is fine),
-# then makes sure it is active: without it the PC may sleep during a job.
+# then makes sure it is active: without it the PC may sleep while the runners are up. It is held from up until down.
 # A simple service is "active" once its process exists, even if systemd-inhibit then fails, so up checks
 # again after its watch. The warning shows once.
 INHIBITOR_WARNED=0
 check_inhibitor() {
   if ! systemctl --user is-active --quiet "$INHIBITOR" && ((INHIBITOR_WARNED == 0)); then
-    echo "Could not block sleep. If this PC sleeps during a job, the job fails." >&2
+    echo "Could not block sleep. If this PC sleeps while the runners are up, a running job fails." >&2
     INHIBITOR_WARNED=1
   fi
 }
 ensure_inhibitor() {
-  systemd-run --user --quiet --collect --unit="$INHIBITOR" systemd-inhibit --what=sleep:idle --who=homerunner \
+  systemd-run --user --quiet --collect --unit="$INHIBITOR" systemd-inhibit --what=sleep --who=homerunner \
     --why="CI runners are up" sleep infinity 2> /dev/null || true
   check_inhibitor
 }
