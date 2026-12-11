@@ -92,15 +92,24 @@ up_failed() {
 }
 
 cmd_up() {
-  local state end list last waited="" runners=runners
+  local state end list last waited="" runners=runners image
   require_docker
   load_config
   lock_commands
+  image="${HOMERUNNER_IMAGE:-$DEFAULT_IMAGE}"
   state="$(manager_state)"
   if [[ "$state" == running && ! -e "$DRAIN_MARK" ]]; then
     ensure_inhibitor
     say "Already up."
     return 0
+  fi
+  # The runner image first, with no deadline: when it has moved, this is the long pull, and the manager's own pull
+  # (when it starts) finds it done, so it never counts against the waits below. A copy on this PC does when the pull
+  # fails (offline, or the registry is down).
+  say "Pulling the runner image…"
+  if ! pull_image "$image"; then
+    image_on_this_pc "$image" || fail "$(image_pull_advice)"
+    echo "Could not pull the runner image $image; using the copy on this PC." >&2
   fi
   trap 'say "Interrupted. The runners may be starting; run homerunner status, or homerunner down."; exit 130' INT
   if ! compose up -d manager dashboard; then
@@ -134,7 +143,11 @@ cmd_up() {
     last="$(manager_says)"
     if token_refused "$last" || ((SECONDS >= end)); then
       printf 'No runner has started yet. The manager says:\n%s\n' "$last" >&2
-      if token_refused "$last"; then echo "GitHub refused the token. Run ./install again." >&2; fi
+      if token_refused "$last" && [[ "$last" == *"(HTTP 403)"* ]]; then
+        echo "GitHub refused the token (HTTP 403): it lacks the permission $(token_permission "$HOMERUNNER_TARGET") on $HOMERUNNER_TARGET (it needs read and write, not read-only). Run ./install again." >&2
+      elif token_refused "$last"; then
+        echo "GitHub refused the token. Run ./install again." >&2
+      fi
       up_failed
     fi
     if [[ -z "$waited" ]]; then

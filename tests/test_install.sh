@@ -52,6 +52,11 @@ assert_not_contains "repository: no runner group question" "$ERR" "Runner group"
 assert_not_contains "repository: private, no warning" "$OUT" "can run code on this PC"
 assert_eq "repository: visibility read" 1 "$(asked https://api.github.com/repos/acme/web)"
 assert_eq "repository: runners read" 1 "$(asked 'https://api.github.com/repos/acme/web/actions/runners?per_page=1')"
+# Write access, proved by asking for a registration token (it registers no runner); its body is never kept
+assert_eq "repository: write access checked" 1 "$(asked https://api.github.com/repos/acme/web/actions/runners/registration-token)"
+assert_contains "repository: write access checked with a POST" "$(log)" " -X POST "
+assert_line "repository: the registration token went to /dev/null" "$(log)" "curl: registration body to /dev/null"
+assert_not_contains "repository: the registration token is nowhere" "$OUT$ERR$(cat "$HOMERUNNER_CONFIG_FILE")" "REGISTRATION-SECRET"
 assert_contains "curl: ~/.curlrc ignored, token on stdin" "$(log)" "curl -q -sS --connect-timeout 10 --max-time 30 --config - "
 assert_contains "curl: user agent" "$(log)" " -A homerunner "
 assert_contains "repository: image pulled" "$(log)" "docker pull --quiet $IMAGE"
@@ -112,6 +117,8 @@ assert_contains "organization: the option" "$OUT" "Require approval for all exte
 assert_contains "organization: warning's setting" "$OUT" "https://github.com/organizations/acme/settings/actions"
 assert_not_contains "organization: no yes question" "$ERR" "Type yes"
 assert_contains "organization: groups read" "$(log)" "https://api.github.com/orgs/acme/actions/runner-groups?per_page=100"
+assert_eq "organization: write access checked" 1 "$(asked https://api.github.com/orgs/acme/actions/runners/registration-token)"
+assert_line "organization: the registration token went to /dev/null" "$(log)" "curl: registration body to /dev/null"
 assert_not_contains "organization: no repository read" "$(log)" "/repos/"
 install "\n\nOther\n\n\n\n"
 install "\n\n\n\n\n\n"
@@ -146,6 +153,27 @@ github groups 403
 install "acme\n$TOKEN\n\n\n\n\n"
 assert_eq "HTTP 403, organization: status" 1 "$STATUS"
 assert_contains "HTTP 403, organization: names the permission" "$ERR" "lacks the permission Self-hosted runners: read and write"
+
+# A read-only token reads the target but may not register runners: refused at install, not at the first up
+for target in acme/web acme; do
+  new_sandbox
+  github registration 403
+  if [[ "$target" == */* ]]; then install "$REPOSITORY"; else install "acme\n$TOKEN\n\n\n\n\n"; fi
+  assert_eq "read-only token, $target: status" 1 "$STATUS"
+  assert_contains "read-only token, $target: says read and write" "$ERR" "(it needs read and write, not read-only)"
+  assert_eq "read-only token, $target: nothing saved" no "$(saved)"
+  assert_not_contains "read-only token, $target: no pull" "$(log)" "docker pull"
+  assert_line "read-only token, $target: the registration answer went to /dev/null" "$(log)" "curl: registration body to /dev/null"
+done
+assert_contains "read-only token: names the permission" "$ERR" \
+  "The token lacks the permission Self-hosted runners: read and write on acme (it needs read and write, not read-only), or its repository access or SSO authorization does not cover the target (HTTP 403)."
+# Any other answer to the probe is not taken as write access
+new_sandbox
+github registration 200
+install "$REPOSITORY"
+assert_eq "write probe answered 200: status" 1 "$STATUS"
+assert_contains "write probe answered 200: message" "$ERR" "GitHub gave an unexpected answer."
+assert_eq "write probe answered 200: nothing saved" no "$(saved)"
 new_sandbox
 github repo 500
 install "$REPOSITORY"

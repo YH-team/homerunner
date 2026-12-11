@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Answers GitHub's API by HTTP code. A call is one of three kinds: repo (/repos/<owner>/<repo>), runners
-# (/repos/<owner>/<repo>/actions/runners) or groups (/orgs/<owner>/actions/runner-groups). It answers with the
-# body in $STUB_DIR/curl.<kind>.body (a private repository, no runners, three groups when absent), then a line
-# with the code in $STUB_DIR/curl.<kind>.code (200 when absent), as curl -w '\n%{http_code}' does.
+# Answers GitHub's API by HTTP code. A call is one of four kinds: repo (/repos/<owner>/<repo>), runners
+# (/repos/<owner>/<repo>/actions/runners), groups (/orgs/<owner>/actions/runner-groups) or registration (a POST to
+# .../actions/runners/registration-token, a repository's or an organization's). It answers with the body in
+# $STUB_DIR/curl.<kind>.body (a private repository, no runners, three groups, a registration token when absent)
+# and the code in $STUB_DIR/curl.<kind>.code (200 when absent, 201 for registration), as curl does: the body to
+# stdout, or to the file given with -o, then the -w format with %{http_code} filled in. For registration it notes
+# in $STUB_LOG where the body went (the body holds a short-lived secret).
 # The token comes on stdin (--config -), unescaped as curl does: without one the answer is 401, and so with one
 # other than $STUB_DIR/curl.token when that file exists; one that starts with "offline" exits 6 (could not
 # resolve host). Never logs the token.
@@ -17,7 +20,24 @@ fi
 token="$(sed -n 's/^header = "Authorization: Bearer \(\([^"\\]\|\\.\)*\)"$/\1/p' | sed 's/\\\(.\)/\1/g')"
 if [[ "$token" == offline* ]]; then exit 6; fi
 if [[ -f "$STUB_DIR/curl.token" && "$token" != "$(cat "$STUB_DIR/curl.token")" ]]; then token=""; fi
+method=GET output="" write_out=""
+args=("$@")
+for ((i = 0; i < ${#args[@]} - 1; i++)); do
+  case "${args[i]}" in
+    -X) method="${args[i + 1]}" ;;
+    -o) output="${args[i + 1]}" ;;
+    -w) write_out="${args[i + 1]}" ;;
+  esac
+done
+code=200
 case "${!#}" in
+  https://api.github.com/repos/*/*/actions/runners/registration-token | https://api.github.com/orgs/*/actions/runners/registration-token)
+    kind=registration
+    code=201
+    body='{"token":"REGISTRATION-SECRET","expires_at":"2026-12-11T19:00:00Z"}'
+    # GitHub has no GET here.
+    if [[ "$method" != POST ]]; then code=404 body='{"message":"Not Found"}'; fi
+    ;;
   https://api.github.com/orgs/*/actions/runner-groups*)
     kind=groups
     # The third group's name starts with an unbalanced quote, which the configuration file cannot hold.
@@ -36,10 +56,12 @@ case "${!#}" in
     exit 1
     ;;
 esac
-code="$(cat "$STUB_DIR/curl.$kind.code" 2> /dev/null || echo 200)"
+code="$(cat "$STUB_DIR/curl.$kind.code" 2> /dev/null || echo "$code")"
 if [[ -f "$STUB_DIR/curl.$kind.body" ]]; then body="$(cat "$STUB_DIR/curl.$kind.body")"; fi
 if [[ -z "$token" ]]; then
   code=401
   body='{"message":"Requires authentication"}'
 fi
-printf '%s\n%s' "$body" "$code"
+if [[ "$kind" == registration ]]; then echo "curl: registration body to ${output:-stdout}" >> "$STUB_LOG"; fi
+if [[ -n "$output" ]]; then printf '%s' "$body" > "$output"; else printf '%s' "$body"; fi
+printf '%b' "${write_out//\%\{http_code\}/$code}"

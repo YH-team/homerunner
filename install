@@ -71,13 +71,8 @@ else
   HOMERUNNER_TARGET="$target"
 fi
 owner="${HOMERUNNER_TARGET%%/*}"
-if [[ "$HOMERUNNER_TARGET" == */* ]]; then
-  repository=1
-  permission="Administration: read and write"
-else
-  repository=0
-  permission="Self-hosted runners: read and write"
-fi
+permission="$(token_permission "$HOMERUNNER_TARGET")"
+if [[ "$HOMERUNNER_TARGET" == */* ]]; then repository=1; else repository=0; fi
 
 # 3. Token
 say "Create a fine-grained token at https://github.com/settings/personal-access-tokens/new with:"
@@ -98,7 +93,7 @@ while true; do
   case "$status" in
     2) say "Could not reach GitHub." ;;
     3) fail "The token was refused by GitHub (HTTP 401): it is wrong, expired or revoked. Create one as above, then run ./install again." ;;
-    4) fail "The token lacks the permission $permission on $HOMERUNNER_TARGET, or its repository access or SSO authorization does not cover the target (HTTP 403). Fix the token, then run ./install again." ;;
+    4) fail "The token lacks the permission $permission on $HOMERUNNER_TARGET (it needs read and write, not read-only), or its repository access or SSO authorization does not cover the target (HTTP 403). Fix the token, then run ./install again." ;;
     5) fail "$HOMERUNNER_TARGET was not found or not visible to this token (HTTP 404). Check the name (an organization, or owner/repo), the token's resource owner and its repository access, then run ./install again." ;;
     *) fail "GitHub gave an unexpected answer. Run ./install again later." ;;
   esac

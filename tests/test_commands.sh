@@ -65,8 +65,13 @@ steps "$MANAGER" "" running
 out "$WORKERS" "homerunner-1 running"
 try "$CMD" up
 assert_eq "up: status" 0 "$STATUS"
-assert_eq "up: output" "Up: 2 runners. Dashboard: http://127.0.0.1:4780" "$OUT"
+assert_eq "up: output" "Pulling the runner image…
+Up: 2 runners. Dashboard: http://127.0.0.1:4780" "$OUT"
 assert_contains "up: compose up" "$(log)" "-f $REPO/compose.yml up -d manager dashboard"
+assert_contains "up: image pulled" "$(log)" "docker pull --quiet $IMAGE"
+assert_eq "up: the image is pulled before anything starts" yes \
+  "$( (($(line_of 'docker pull ') < $(line_of 'up -d manager dashboard'))) && echo yes || echo no)"
+assert_not_contains "up: pulled, so no local copy looked for" "$(log)" "docker image ls"
 assert_contains "up: inhibitor" "$(log)" "systemd-run --user --quiet --collect --unit=homerunner-inhibit systemd-inhibit --what=sleep --who=homerunner --why=CI runners are up sleep infinity"
 assert_contains "up: configured slots" "$(log)" "docker: HOMERUNNER_SLOTS=2"
 assert_not_contains "up: no drain setting" "$(log)" "docker: HOMERUNNER_SLOTS=0"
@@ -77,7 +82,7 @@ make_config HOMERUNNER_SLOTS=1
 steps "$MANAGER" "" running
 out "$WORKERS" "homerunner-1 running"
 try "$CMD" up
-assert_eq "up, one runner: output" "Up: 1 runner. Dashboard: http://127.0.0.1:4780" "$OUT"
+assert_eq "up, one runner: output" "Up: 1 runner. Dashboard: http://127.0.0.1:4780" "$(tail -n 1 <<< "$OUT")"
 
 # The second run finds the manager running
 try "$CMD" up
@@ -92,6 +97,47 @@ mkdir -p "$HOMERUNNER_DATA_DIR"
 try "$CMD" up
 assert_eq "up after a stopped down: starts again" 2 "$(lines 'up -d manager dashboard')"
 assert_eq "up after a stopped down: drain mark removed" no "$(mark)"
+
+# The runner image has moved and the pull is slow: up waits for it with no deadline, so it never eats the wait for the
+# first runner (that wait starts after compose up; a 2 s wait set before a 3 s pull would be over at its first poll)
+sandbox
+steps "$MANAGER" "" running
+steps "$WORKERS" "" "homerunner-1 running"
+printf '3\n' > "$STUB_DIR/docker.pull.sleep"
+HOMERUNNER_UP_FIRST_RUNNER_SECONDS=2 try timeout 20 "$CMD" up
+assert_eq "up, slow pull: status" 0 "$STATUS"
+assert_eq "up, slow pull: said first" "Pulling the runner image…" "$(head -n 1 <<< "$OUT")"
+assert_contains "up, slow pull: pulled" "$(log)" "docker pull --quiet $IMAGE"
+assert_eq "up, slow pull: before compose up" yes \
+  "$( (($(line_of 'docker pull ') < $(line_of 'up -d manager dashboard'))) && echo yes || echo no)"
+assert_contains "up, slow pull: up" "$OUT" "Up: 2 runners."
+
+# The pull fails but the image is on this PC: up says so, and starts with that copy
+sandbox
+make_config HOMERUNNER_IMAGE=example.invalid/runner:1
+steps "$MANAGER" "" running
+out "$WORKERS" "homerunner-1 running"
+printf '1\n' > "$STUB_DIR/docker.pull.status"
+out ls "sha256:0123456789ab"
+try "$CMD" up
+assert_eq "up, pull fails, local copy: status" 0 "$STATUS"
+assert_eq "up, pull fails, local copy: says so, once" "Could not pull the runner image example.invalid/runner:1; using the copy on this PC." "$ERR"
+assert_contains "up, pull fails, local copy: looked for that image" "$(log)" "docker image ls --quiet example.invalid/runner:1"
+assert_contains "up, pull fails, local copy: started" "$(log)" "up -d manager dashboard"
+assert_contains "up, pull fails, local copy: up" "$OUT" "Up: 2 runners."
+safe "up, pull fails, local copy"
+
+# The pull fails and the image is not on this PC: the pull advice, and nothing starts
+sandbox
+steps "$MANAGER" "" running
+printf '1\n' > "$STUB_DIR/docker.pull.status"
+try "$CMD" up
+assert_eq "up, pull fails, no local copy: status" 1 "$STATUS"
+assert_eq "up, pull fails, no local copy: advice" "Could not pull the runner image $IMAGE. Check the network and the name (HOMERUNNER_IMAGE in $HOMERUNNER_CONFIG_FILE), then try again." "$ERR"
+assert_contains "up, pull fails, no local copy: looked for a local copy" "$(log)" "docker image ls --quiet $IMAGE"
+assert_not_contains "up, pull fails, no local copy: nothing started" "$(log)" "docker compose"
+assert_not_contains "up, pull fails, no local copy: no inhibitor" "$(log)" "systemd-run"
+assert_eq "up, pull fails, no local copy: no drain mark" no "$(mark)"
 
 # The manager stops right after the start
 sandbox
@@ -136,7 +182,17 @@ steps "$MANAGER" "" running
 out --no-log-prefix "${REFUSED/401/403}"
 try "$CMD" up
 assert_eq "up, token forbidden: status" 1 "$STATUS"
-assert_contains "up, token forbidden: says so" "$ERR" "GitHub refused the token. Run ./install again."
+assert_eq "up, token forbidden: says it needs read and write" \
+  "GitHub refused the token (HTTP 403): it lacks the permission Administration: read and write on acme/web (it needs read and write, not read-only). Run ./install again." \
+  "$(tail -n 1 <<< "$ERR")"
+sandbox
+make_config HOMERUNNER_TARGET=acme
+steps "$MANAGER" "" running
+out --no-log-prefix "${REFUSED/401/403}"
+try "$CMD" up
+assert_eq "up, token forbidden, organization: names its permission" \
+  "GitHub refused the token (HTTP 403): it lacks the permission Self-hosted runners: read and write on acme (it needs read and write, not read-only). Run ./install again." \
+  "$(tail -n 1 <<< "$ERR")"
 
 # After a reboot the manager removes the workers left over and starts new ones a minute later: up waits for the first
 sandbox

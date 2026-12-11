@@ -123,6 +123,12 @@ normalize_labels() {
   say "${joined%,}"
 }
 
+# token_permission <target>: the fine-grained token permission homerunner needs on the target (owner/repo, or an
+# organization), as GitHub's token page names it.
+token_permission() {
+  if [[ "$1" == */* ]]; then say "Administration: read and write"; else say "Self-hosted runners: read and write"; fi
+}
+
 # Reads the configuration file into the shell. It holds the token, so it must be mode 600. Every key
 # except the token is exported; the token stays a plain variable, so no child process inherits it
 # (compose reads it from --env-file).
@@ -204,9 +210,19 @@ image_pull_advice() {
   say "Could not pull the runner image ${HOMERUNNER_IMAGE:-$DEFAULT_IMAGE}. Check the network and the name (HOMERUNNER_IMAGE in $HOMERUNNER_CONFIG_FILE), then try again."
 }
 
+# pull_image <image>: pulls it, with no deadline; Docker says why on stderr when it cannot.
+pull_image() { docker pull --quiet "$1" > /dev/null; }
+
+# image_on_this_pc <image>: whether Docker has a copy of the image (asks for image IDs only, never inspects).
+image_on_this_pc() {
+  local ids
+  ids="$(docker image ls --quiet "$1" 2> /dev/null)" || return 1
+  [[ -n "$ids" ]]
+}
+
 # pull_runner_image: pulls the runner image (HOMERUNNER_IMAGE, or the default), so the first up does not wait for it.
 pull_runner_image() {
   local image="${HOMERUNNER_IMAGE:-$DEFAULT_IMAGE}"
   say "Pulling the runner image $image. This can take a few minutes."
-  docker pull --quiet "$image" > /dev/null || fail "$(image_pull_advice)"
+  pull_image "$image" || fail "$(image_pull_advice)"
 }
