@@ -7,7 +7,6 @@ import urllib.error
 from contextlib import redirect_stdout
 from unittest import mock
 
-import manager
 from manager import (ARCH, Failure, GitHub, Pool, Slot, api_base, build_slots, cgroup_parent,
                      isolation_problems, owned_runner_name, parse_labels, parse_target, worker_config)
 
@@ -30,6 +29,10 @@ class Target(unittest.TestCase):
     def test_repo(self):
         self.assertEqual(parse_target("Acme/Web.App"), ("acme", "web.app"))
 
+    def test_non_ascii_rejected_before_lowercasing(self):
+        with self.assertRaises(Failure):
+            parse_target("\u212acme")  # Kelvin sign lowercases to "k"
+
     def test_bad(self):
         for bad in ("", "a/b/c", "-x", "a/", "/b", "a b", "a/..", "a/.", "x" * 40, "a/" + "r" * 101):
             with self.assertRaises(Failure):
@@ -46,6 +49,9 @@ class Labels(unittest.TestCase):
 
     def test_clean(self):
         self.assertEqual(parse_labels(" gpu, ,gpu,self-hosted, Fast_1 "), ["gpu", "Fast_1"])
+
+    def test_duplicates_ignore_case_keep_first(self):
+        self.assertEqual(parse_labels("gpu,GPU,Fast,fast"), ["gpu", "Fast"])
 
     def test_reserved_dropped_any_case(self):
         self.assertEqual(parse_labels("Linux,X64,ARM64,Self-Hosted,gpu"), ["gpu"])
@@ -127,12 +133,11 @@ def make_slot(**over):
     return Slot(**values)
 
 
-def inspected(slot, config, state="running", name=None):
+def inspected(config, state="running"):
     """What Docker reports for a worker made from worker_config."""
-    runner_name = name or slot.name + "-" + HEX
     return {"Id": "abc", "State": {"Status": state, "ExitCode": 0}, "Mounts": [],
             "Config": {k: config.get(k) for k in ("Entrypoint", "Cmd", "User", "Env", "Labels")},
-            "HostConfig": config["HostConfig"], "_name": runner_name}
+            "HostConfig": config["HostConfig"]}
 
 
 class WorkerConfig(unittest.TestCase):
@@ -166,23 +171,27 @@ class WorkerConfig(unittest.TestCase):
         self.assertEqual(config["HostConfig"]["CgroupParent"], "homerunner.slice")
 
     def test_isolation_clean(self):
-        self.assertEqual(isolation_problems(self.slot, inspected(self.slot, self.config)), [])
+        self.assertEqual(isolation_problems(self.slot, inspected(self.config)), [])
 
     def test_isolation_problems_named(self):
-        worker = inspected(self.slot, self.config)
-        worker["Mounts"] = [{"Source": "/"}]
-        worker["HostConfig"] = dict(worker["HostConfig"], Privileged=True)
-        worker["Config"] = dict(worker["Config"], Env=["RUNNER_ALLOW_RUNASROOT=1", "HOMERUNNER_TOKEN=x"])
-        problems = isolation_problems(self.slot, worker)
+        def broken(name):
+            worker = inspected(self.config)
+            if name == "mounts":
+                worker["Mounts"] = [{"Source": "/"}]
+            elif name == "privileged":
+                worker["HostConfig"] = dict(worker["HostConfig"], Privileged=True)
+            else:
+                worker["Config"] = dict(worker["Config"], Env=["RUNNER_ALLOW_RUNASROOT=1", "HOMERUNNER_TOKEN=x"])
+            return worker
         for name in ("mounts", "privileged", "credential env"):
-            self.assertIn(name, problems)
+            self.assertEqual(isolation_problems(self.slot, broken(name)), [name])
 
 
 class OwnedName(unittest.TestCase):
     def test_ok(self):
         slot = make_slot()
         config = worker_config(slot, IMAGE, "CFG", slot.name + "-" + HEX, None)
-        self.assertEqual(owned_runner_name(slot, inspected(slot, config)), slot.name + "-" + HEX)
+        self.assertEqual(owned_runner_name(slot, inspected(config)), slot.name + "-" + HEX)
 
     def test_missing_or_foreign_label(self):
         slot = make_slot()
@@ -214,7 +223,7 @@ class GitHubTests(unittest.TestCase):
             calls.append((request.get_method(), request.full_url,
                           json.loads(request.data) if request.data else None, request.headers))
             if "/runner-groups" in request.full_url:
-                return FakeResponse({"runner_groups": [{"id": 7, "name": "Default"}]})
+                return FakeResponse({"runner_groups": [{"id": 3, "name": "Other"}, {"id": 7, "name": "Default"}]})
             return FakeResponse({"encoded_jit_config": "abc", "runner": {"id": 5}})
 
         github = GitHub("tok", base, group_name)
@@ -286,11 +295,10 @@ class PoolTests(unittest.TestCase):
     def setUp(self):
         self.slot = make_slot()
         self.name = self.slot.name + "-" + HEX
-        config = worker_config(self.slot, IMAGE, "CFG", self.name, None)
-        self.config = config
+        self.config = worker_config(self.slot, IMAGE, "CFG", self.name, None)
 
     def worker(self, state, exit_code=0):
-        worker = inspected(self.slot, self.config, state)
+        worker = inspected(self.config, state)
         worker["State"]["ExitCode"] = exit_code
         return worker
 
@@ -323,6 +331,7 @@ class PoolTests(unittest.TestCase):
     def test_retire_busy_worker_is_left(self):
         docker, github = FakeDocker(self.worker("running")), FakeGitHub(remove_result=None)
         self.assertEqual(self.pool(docker, github).retire(self.slot), 60)
+        self.assertEqual(github.calls, [("remove", self.name, True)])
         self.assertFalse([c for c in docker.calls if c[0] == "DELETE"])
 
     def test_retire_idle_worker_goes(self):

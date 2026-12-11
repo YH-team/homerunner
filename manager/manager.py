@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 
 ARCH = {"x86_64": "X64", "aarch64": "ARM64", "arm64": "ARM64"}.get(platform.machine(), "X64")
-HEARTBEAT = Path("/tmp/homerunner-heartbeat")
+HEARTBEAT = Path("/tmp/runner-manager-heartbeat")
 REPULL_SECONDS = 6 * 60 * 60  # Fresh runner images keep in-job runner updates rare.
 DEFAULT_IMAGE = "ghcr.io/actions/actions-runner:latest"
 RUNNER_HOME = "/home/runner"
@@ -44,12 +44,14 @@ MAX_SLOTS = 8
 
 def parse_target(text):
     """(owner, repository or None), lower case, from `owner` or `owner/repo`."""
+    if not text.isascii():
+        raise Failure("Set HOMERUNNER_TARGET to an organization, or owner/repository.")
     owner, _, repo = text.strip().lower().partition("/")
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,38}", owner):
-        raise Failure("Set HOMERUNNER_TARGET to an organization or user, or to owner/repository.")
+        raise Failure("Set HOMERUNNER_TARGET to an organization, or owner/repository.")
     if "/" in text.strip():
         if not re.fullmatch(r"[a-z0-9_.-]{1,100}", repo) or repo in (".", ".."):
-            raise Failure("Set HOMERUNNER_TARGET to an organization or user, or to owner/repository.")
+            raise Failure("Set HOMERUNNER_TARGET to an organization, or owner/repository.")
         return owner, repo
     return owner, None
 
@@ -68,7 +70,7 @@ def parse_labels(text):
             continue
         if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", label):
             raise Failure("Set HOMERUNNER_LABELS to comma-separated labels of letters, digits, _ . - (up to 64 each).")
-        if label not in labels:
+        if label.lower() not in (seen.lower() for seen in labels):
             labels.append(label)
     if len(labels) > 10:
         raise Failure("Set HOMERUNNER_LABELS to at most 10 labels.")
