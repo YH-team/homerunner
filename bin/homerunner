@@ -1,0 +1,291 @@
+#!/usr/bin/env bash
+# homerunner: up | down [--force] | status | logs | update | uninstall. See README.md.
+set -euo pipefail
+# Whatever the caller exported, no child may inherit a token, not even the first: load_config keeps it a plain
+# shell variable.
+unset HOMERUNNER_TOKEN
+
+ROOT="$(dirname "$(readlink -f "$0")")/.."
+. "$ROOT/lib/common.sh"
+. "$ROOT/lib/workers.sh"
+
+INHIBITOR=homerunner-inhibit
+
+usage() {
+  echo "Usage: homerunner up | down [--force] | status | logs | update | uninstall" >&2
+  exit 2
+}
+
+# Starts the unit that holds the sleep inhibitor (systemd-run refuses when it already runs, which is fine),
+# then makes sure it is active: without it the PC may sleep during a job.
+# A simple service is "active" once its process exists, even if systemd-inhibit then fails, so up checks
+# again after its watch. The warning shows once.
+INHIBITOR_WARNED=0
+check_inhibitor() {
+  if ! systemctl --user is-active --quiet "$INHIBITOR" && ((INHIBITOR_WARNED == 0)); then
+    echo "Could not block sleep. If this PC sleeps during a job, the job fails." >&2
+    INHIBITOR_WARNED=1
+  fi
+}
+ensure_inhibitor() {
+  systemd-run --user --quiet --collect --unit="$INHIBITOR" systemd-inhibit --what=sleep:idle --who=homerunner \
+    --why="CI runners are up" sleep infinity 2> /dev/null || true
+  check_inhibitor
+}
+# Not loaded is fine. (Only teardown calls it, inside conditions, where a failure is not fatal.)
+stop_inhibitor() { systemctl --user stop "$INHIBITOR" 2> /dev/null; }
+
+# Runs inside conditions only (errexit is off there), so each step below is allowed to fail on its own.
+# Removes the manager and dashboard, releases the sleep inhibitor, and removes the workers' network when it is
+# ours: the manager made it with the pool label, whatever target it had then (as workers counts every worker).
+# Returns 1 when that network stays.
+teardown() {
+  local label
+  compose down || return 1
+  stop_inhibitor
+  rm -f "$DRAIN_MARK"
+  label="$(docker network inspect --format "{{index .Labels \"$POOL_LABEL\"}}" homerunner 2> /dev/null)"
+  if [[ -n "$label" ]] && ! docker network rm homerunner > /dev/null; then
+    echo "The network homerunner is still there. Remove it with: docker network rm homerunner" >&2
+    return 1
+  fi
+}
+
+# The manager started with no slots retires every worker as soon as it is idle. Ctrl-C from here on leaves the
+# drain running. DRAIN_SINCE: when it started, so wait_drained reads no older manager line.
+start_drain() {
+  trap 'say "Still draining. Run homerunner down again to finish."; exit 130' INT
+  DRAIN_SINCE="$(date +%s.%N)"
+  mkdir -p "$HOMERUNNER_DATA_DIR"
+  : > "$DRAIN_MARK"
+  # The shell's environment wins over the configuration file in Compose.
+  HOMERUNNER_SLOTS=0 compose up -d --no-deps manager
+}
+
+# Once no worker is left: removes the rest (teardown). Ctrl-C from here on interrupts the cleanup, not the drain.
+finish_drain() {
+  trap 'say "Interrupted while cleaning up. Run homerunner down again."; exit 130' INT
+  if ! teardown; then
+    trap - INT
+    return 1
+  fi
+  trap - INT
+}
+
+# Ends a failed up, and the script. The manager stops first (it finishes a registration it had begun), then
+# runners that had started (a worker in any state) are drained the way down drains them, so none stays
+# registered; if that drain cannot finish, it stays marked, the sleep inhibitor stays, and up says to run down.
+up_failed() {
+  local list rc=0
+  compose stop manager || true
+  list="$(workers)"
+  if [[ -z "$list" ]]; then
+    teardown || true
+    exit 1
+  fi
+  say "Some runners had started. Stopping them."
+  start_drain || rc=1
+  if ((rc == 0)); then wait_drained 0 "$DRAIN_SINCE" || rc=$?; fi
+  if ((rc != 0)); then fail "Run homerunner down."; fi
+  finish_drain || true
+  exit 1
+}
+
+cmd_up() {
+  local state end list last waited="" runners=runners
+  require_docker
+  load_config
+  lock_commands
+  state="$(manager_state)"
+  if [[ "$state" == running && ! -e "$DRAIN_MARK" ]]; then
+    ensure_inhibitor
+    say "Already up."
+    return 0
+  fi
+  trap 'say "Interrupted. The runners may be starting; run homerunner status, or homerunner down."; exit 130' INT
+  if ! compose up -d manager dashboard; then
+    echo "Could not start the runners." >&2
+    up_failed
+  fi
+  rm -f "$DRAIN_MARK"
+  ensure_inhibitor
+  end=$((SECONDS + ${HOMERUNNER_UP_WATCH_SECONDS:-15}))
+  while true; do
+    state="$(manager_state)"
+    if [[ "$state" == exited ]]; then
+      report_manager_stopped
+      up_failed
+    fi
+    if ((SECONDS >= end)); then break; fi
+    sleep 1
+  done
+  # The first runner: after a reboot the manager removes the workers left over and waits a minute before it
+  # starts new ones. One that cannot start runners keeps running and retries (a refused token, for one): its
+  # last line says why.
+  end=$((SECONDS + ${HOMERUNNER_UP_FIRST_RUNNER_SECONDS:-75}))
+  while true; do
+    list="$(workers)"
+    if grep -q ' running$' <<< "$list"; then break; fi
+    state="$(manager_state)"
+    if [[ "$state" != running ]]; then
+      report_manager_stopped
+      up_failed
+    fi
+    last="$(manager_says)"
+    if token_refused "$last" || ((SECONDS >= end)); then
+      printf 'No runner has started yet. The manager says:\n%s\n' "$last" >&2
+      if token_refused "$last"; then echo "GitHub refused the token. Run ./install again." >&2; fi
+      up_failed
+    fi
+    if [[ -z "$waited" ]]; then
+      say "Waiting for the first runner."
+      waited=1
+    fi
+    sleep 1
+  done
+  check_inhibitor
+  if [[ "$HOMERUNNER_SLOTS" == 1 ]]; then runners=runner; fi
+  say "Up: $HOMERUNNER_SLOTS $runners. Dashboard: http://127.0.0.1:$HOMERUNNER_DASHBOARD_PORT"
+}
+
+cmd_down() {
+  local force=0 state dashboard list name wstate rc=0
+  case "${1:-}" in
+    "") ;;
+    --force) force=1 ;;
+    *) usage ;;
+  esac
+  require_docker
+  load_config
+  lock_commands
+  state="$(manager_state)"
+  if [[ "$state" == absent ]]; then
+    dashboard="$(service_state dashboard)"
+    if [[ -z "$dashboard" ]]; then
+      list="$(workers)"
+      if [[ -z "$list" ]]; then
+        rm -f "$DRAIN_MARK"
+        stop_inhibitor || true
+        say "Already down."
+        return 0
+      fi
+    fi
+  fi
+  start_drain
+  if ((force)); then
+    wait_drained "${HOMERUNNER_FORCE_IDLE_SECONDS:-90}" "$DRAIN_SINCE" || rc=$?
+    if ((rc != 2)); then
+      list="$(workers)"
+      while read -r name wstate; do
+        if [[ "$wstate" == running ]]; then docker stop "$name" > /dev/null 2>&1 || true; fi
+      done <<< "$list"
+      rc=0
+      wait_drained "${HOMERUNNER_FORCE_STOP_SECONDS:-300}" "$DRAIN_SINCE" || rc=$?
+    fi
+    if ((rc == 1)); then
+      list="$(workers)"
+      cut -d' ' -f1 <<< "$list"
+      say "GitHub has not released these yet. Run homerunner down again in a few minutes."
+    fi
+  else
+    wait_drained 0 "$DRAIN_SINCE" || rc=$?
+  fi
+  # A drain that cannot finish (wait_drained said why) stays marked, with the sleep inhibitor: a later down finishes it.
+  if ((rc != 0)); then exit 1; fi
+  finish_drain || exit 1
+  say "Down. Nothing is left running."
+}
+
+cmd_status() {
+  local state list dashboard name wstate job numbers="" labels
+  require_docker
+  state="$(manager_state)"
+  dashboard="$(service_state dashboard)"
+  list="$(workers)"
+  # Once installed: the target, the runs-on line a workflow asks for these runners with (the labels as the manager
+  # cleans them), and the dashboard's numbers when it answers; without them, what Docker says.
+  if (load_config) 2> /dev/null; then
+    load_config
+    say "Target: $HOMERUNNER_TARGET"
+    if labels="$(normalize_labels "$HOMERUNNER_LABELS")"; then say "In a workflow: runs-on: [self-hosted, ${labels//,/, }]"; fi
+    if [[ "$dashboard" == running ]]; then numbers="$(dashboard_numbers "$HOMERUNNER_DASHBOARD_PORT")"; fi
+  fi
+  if [[ -e "$DRAIN_MARK" ]]; then say "Stopping: waiting for running jobs."; fi
+  if [[ "$state" == absent && -z "$dashboard" && -z "$list" ]]; then
+    say "The runners are down."
+    return 0
+  fi
+  say "Manager: $state"
+  if [[ -n "$dashboard" ]]; then say "Dashboard: $dashboard"; fi
+  while IFS=$'\t' read -r name wstate job; do
+    if [[ -z "$name" ]]; then continue; fi
+    if [[ "$wstate" == running ]]; then job="${job:-waiting for a job}"; fi
+    # The dashboard shows homerunner-<n> as runner-<n> (dashboard/state.py's slot_name).
+    say "  $name $wstate${job:+: $job}$(awk -F'\t' -v slot="runner-${name#homerunner-}" '$1 == slot { print $2; exit }' <<< "$numbers")"
+  done <<< "$(describe_workers <<< "$list")"
+  grep '^This PC: ' <<< "$numbers" || true
+  if [[ "$state" != running && -n "$list" ]]; then
+    say "Left over from a restart. Run homerunner up or down to clean up."
+  fi
+}
+
+cmd_logs() {
+  require_docker
+  load_config
+  compose logs --tail 100 -f manager
+}
+
+cmd_update() {
+  local state list name wstate job
+  require_docker
+  load_config
+  lock_commands
+  state="$(manager_state)"
+  list="$(workers)"
+  while IFS=$'\t' read -r name wstate job; do
+    if [[ -n "$job" ]]; then fail "A job is running. Try again when it is done."; fi
+  done <<< "$(describe_workers <<< "$list")"
+  # The manager runs from this checkout, so pulling it updates the manager too.
+  git -C "$HOMERUNNER_REPO_DIR" rev-parse --verify --quiet '@{upstream}' > /dev/null \
+    || fail "This checkout ($HOMERUNNER_REPO_DIR) has no upstream branch to pull from. Set one with git branch --set-upstream-to, then run homerunner update again."
+  git -C "$HOMERUNNER_REPO_DIR" pull --ff-only || fail "Could not update $HOMERUNNER_REPO_DIR; git says why above."
+  pull_runner_image
+  # Runners that were up restart on the new manager and image, recreated so a changed compose.yml applies too;
+  # workers keep their jobs (the new manager adopts them). A drain goes on as it is, and a manager left from a
+  # reboot waits for up or down.
+  if [[ "$state" == running && ! -e "$DRAIN_MARK" ]]; then
+    compose up -d --force-recreate manager dashboard \
+      || fail "Updated, but the runners could not restart. Run homerunner down, then homerunner up."
+    say "Updated. The runners restarted to use it."
+  else
+    say "Updated."
+  fi
+}
+
+cmd_uninstall() {
+  cmd_down
+  if [[ "$(readlink "$HOMERUNNER_LINK" 2> /dev/null || true)" == "$HOMERUNNER_REPO_DIR/bin/homerunner" ]]; then
+    rm -f "$HOMERUNNER_LINK"
+  fi
+  if [[ -f "$SLICE_FILE" ]] && confirm "Remove the low-priority group ($SLICE_FILE, needs sudo)? (y/n)" n; then
+    sudo rm -f "$SLICE_FILE" && sudo systemctl daemon-reload
+  fi
+  if confirm "Remove the configuration, which holds the GitHub token ($HOMERUNNER_CONFIG_DIR)? (y/n)" n; then
+    rm -rf "$HOMERUNNER_CONFIG_DIR"
+  fi
+  rm -f "$HOMERUNNER_DATA_DIR/lock"
+  rmdir "$HOMERUNNER_DATA_DIR" 2> /dev/null || true
+  say "Uninstalled. Delete $HOMERUNNER_REPO_DIR to remove the rest; docker image rm ${HOMERUNNER_IMAGE:-$DEFAULT_IMAGE} frees the runner image's space."
+}
+
+# One function per command; those that take no argument refuse extra ones.
+command="${1:-}"
+shift || true
+case "$command" in
+  down) cmd_down "$@" ;;
+  up | status | logs | update | uninstall)
+    if (($# > 0)); then usage; fi
+    "cmd_$command"
+    ;;
+  *) usage ;;
+esac

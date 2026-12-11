@@ -199,10 +199,14 @@ compose() {
   docker compose -p homerunner --env-file "$HOMERUNNER_CONFIG_FILE" -f "$HOMERUNNER_REPO_DIR/compose.yml" "$@"
 }
 
+# image_pull_advice: which runner image could not be pulled, and what to check.
+image_pull_advice() {
+  say "Could not pull the runner image ${HOMERUNNER_IMAGE:-$DEFAULT_IMAGE}. Check the network and the name (HOMERUNNER_IMAGE in $HOMERUNNER_CONFIG_FILE), then try again."
+}
+
 # pull_runner_image: pulls the runner image (HOMERUNNER_IMAGE, or the default), so the first up does not wait for it.
 pull_runner_image() {
   local image="${HOMERUNNER_IMAGE:-$DEFAULT_IMAGE}"
   say "Pulling the runner image $image. This can take a few minutes."
-  docker pull --quiet "$image" > /dev/null \
-    || fail "Could not pull the runner image $image. Check the network and the name (HOMERUNNER_IMAGE in $HOMERUNNER_CONFIG_FILE), then try again."
+  docker pull --quiet "$image" > /dev/null || fail "$(image_pull_advice)"
 }

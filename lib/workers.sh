@@ -82,9 +82,17 @@ manager_says() {
 # keeps running and retries every minute, so nothing else would ever say so.
 token_refused() { [[ "$1" =~ "rejected request (HTTP 40"[13]")" ]]; }
 
-# report_manager_stopped: the manager's last log line, on stderr.
+# image_pull_failed <line>: whether the line is the manager's report that it could not pull the runner image. It
+# pulls when it starts, before any worker, and stops when that pull fails.
+image_pull_failed() { [[ "$1" == "Worker image pull failed." ]]; }
+
+# report_manager_stopped: the manager's last log line, on stderr; when it could not pull the runner image, which
+# image and what to check.
 report_manager_stopped() {
-  printf 'The manager stopped:\n%s\n' "$(manager_says)" >&2
+  local last
+  last="$(manager_says)"
+  printf 'The manager stopped:\n%s\n' "$last" >&2
+  if image_pull_failed "$last"; then image_pull_advice >&2; fi
 }
 
 # wait_drained <timeout_seconds|0> <since>: polls until no worker container is left (0 waits for ever). Says
